@@ -17,6 +17,8 @@ from pathlib import Path
 
 import yaml
 
+from gpu_autodetect import GPUConfigError, resolve_devices
+
 
 ROOT = Path(__file__).resolve().parents[2]
 ADAPTER_DIR = Path(__file__).resolve().parent
@@ -35,7 +37,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--megatron-root", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
-    parser.add_argument("--nproc-per-node", type=int, required=True)
+    parser.add_argument("--nproc-per-node", type=int, default=None,
+                        help="Workers per node. If omitted, auto-detected from visible GPUs.")
     parser.add_argument("--profile", choices=("smoke", "paper"), default="smoke")
     parser.add_argument("--data-mode", choices=("mock", "real"), default="mock")
     parser.add_argument("--data-fingerprint", default=None,
@@ -51,7 +54,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--torchrun-arg", action="append", default=[],
                         help="One extra torchrun argument, e.g. --rdzv-backend=c10d.")
     parser.add_argument("--device-ids", default=None,
-                        help="Optional CUDA_VISIBLE_DEVICES value, e.g. 0,1,2,3.")
+                        help="Optional CUDA_VISIBLE_DEVICES value, e.g. 0,1,2,3. "
+                             "If omitted, auto-detected from visible GPUs.")
     return parser.parse_args()
 
 
@@ -115,25 +119,17 @@ def runtime_metadata() -> dict:
     return info
 
 
-def require_cuda(nproc_per_node: int, device_ids: str | None) -> None:
-    if nproc_per_node <= 0:
-        raise SystemExit("--nproc-per-node must be positive.")
-    if device_ids is not None:
-        selected = [item.strip() for item in device_ids.split(",")]
-        if not all(selected) or len(set(selected)) != len(selected):
-            raise SystemExit("--device-ids must be a comma-separated list of unique, non-empty GPU IDs.")
+def require_cuda(nproc_per_node: int | None, device_ids: str | None) -> tuple[list[int], int]:
+    """Validate GPU config, auto-detecting when args are omitted.
+
+    Returns (resolved_device_ids, resolved_nproc).
+    Raises SystemExit with a clear message on any misconfiguration.
+    """
     try:
-        import torch
-    except Exception as exc:
-        raise SystemExit(f"Cannot import PyTorch in this environment: {exc}") from exc
-    if not torch.cuda.is_available():
-        raise SystemExit("CUDA is unavailable. This experiment requires NVIDIA GPU training; CPU fallback is disabled.")
-    visible = torch.cuda.device_count()
-    if visible < nproc_per_node:
-        raise SystemExit(
-            f"Requested {nproc_per_node} workers but PyTorch sees only {visible} CUDA devices "
-            f"after applying CUDA_VISIBLE_DEVICES={device_ids!r}."
-        )
+        ids, nproc = resolve_devices(device_ids, nproc_per_node)
+    except GPUConfigError as exc:
+        raise SystemExit(str(exc)) from exc
+    return ids, nproc
 
 
 def megatron_build_env() -> dict[str, str]:
@@ -306,11 +302,23 @@ def main() -> int:
         if missing:
             raise SystemExit("Paper profile is missing required --megatron-arg values: " + ", ".join(sorted(missing)))
     if args.execute:
-        if args.device_ids is not None:
-            # Apply the selection before probing PyTorch, so the preflight
-            # counts exactly the devices the torchrun workers will see.
-            os.environ["CUDA_VISIBLE_DEVICES"] = args.device_ids
-        require_cuda(args.nproc_per_node, args.device_ids)
+        # Resolve GPU config with auto-detection. Explicit --device-ids /
+        # --nproc-per-node are honored verbatim; omitted values are
+        # auto-detected from visible GPUs. Any mismatch fails fast here,
+        # before any training process is launched.
+        resolved_ids, resolved_nproc = require_cuda(args.nproc_per_node, args.device_ids)
+        args.device_ids = ",".join(str(i) for i in resolved_ids)
+        args.nproc_per_node = resolved_nproc
+        # Apply the selection before probing PyTorch, so the preflight
+        # counts exactly the devices the torchrun workers will see.
+        os.environ["CUDA_VISIBLE_DEVICES"] = args.device_ids
+        print(f"GPU auto-detect: using devices {args.device_ids} "
+              f"with nproc_per_node={args.nproc_per_node}", file=sys.stderr)
+    elif args.nproc_per_node is None:
+        # Dry-run without explicit --nproc-per-node: default to 1 for
+        # display so the printed commands are valid. Real GPU count is
+        # resolved at --execute time.
+        args.nproc_per_node = 1
     args.megatron_root = args.megatron_root.resolve()
     expected = "62c063f2b731b57b1c2031b2b4f4c6a769271ccb"
     actual = git_value(args.megatron_root, "rev-parse", "HEAD")
