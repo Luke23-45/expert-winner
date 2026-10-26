@@ -5,7 +5,7 @@
 **Repository branch inspected:** `feat/control-experiment-v3-utmost`.
 **Related implementation:** [`experiments/megatron_feedback/README.md`](../../experiments/megatron_feedback/README.md), [`protocol.yaml`](../../experiments/megatron_feedback/protocol.yaml), `run_matrix.py`, `adapter.py`, and `analyze.py`.
 **Formal mechanism:** [`theorem.md`](../central_claim/theorem.md).
-**Protocol version:** 1.0, 2026-10-19.
+**Protocol version:** 1.1, 2026-10-19.
 
 This protocol converts the project's saturation mechanism into two linked empirical studies: a real-router observation/replay study and a controlled real-data training study. It specifies what each study can establish, how to compare methods fairly, and what evidence is required before making a practical claim. It is a plan, not evidence that the planned experiments have run or succeeded.
 
@@ -97,7 +97,7 @@ The inspected code profile is an 8-expert, Top-2, 12-layer model with hidden siz
 
 ### 4.2 Real training corpus
 
-Use a public, licensed, versioned corpus suitable for pretraining; FineWeb or FineWeb-Edu is a candidate because its dataset and curation are documented. Freeze a specific dataset revision/snapshot and shard list. Record license, download source, preprocessing code/version, tokenizer files and hash, exact train/validation/test split, deduplication policy, document/token counts, and a manifest hash. The training and validation streams must be disjoint at the document level. Keep the tokenizer, sequence packing, and batch order identical within each paired seed.
+Use FineWeb's `sample-10BT` configuration from `HuggingFaceFW/fineweb` as the recommended primary source pool. It is a manageable subset of the broad-domain corpus; the benchmark does not require downloading or training on the entire pool. The exact repository commit, selected source shards, tokenized subset, and model-tokenizer budget must be frozen as described in [the dataset snapshot and subset protocol](dataset_snapshot_and_subset_protocol.md). Record license, download source, preprocessing code/version, tokenizer files and hash, exact train/validation/test split, deduplication policy, document/token counts, and a manifest hash. The training and validation streams must be disjoint at the document level. Keep the tokenizer, sequence packing, and batch order identical within each paired seed. The source pool and training-token budget are not fully frozen until Gate 0 and the baseline-only pilot are complete.
 
 The current launcher accepts explicit preprocessed data and tokenizer arguments. Do not use mock data in a result table, and do not use a sample called “real data” without a reproducible fingerprint. If a held-out broad-domain fit benchmark such as Paloma is added, pin its version, report domains separately and aggregate using the benchmark's declared procedure; check overlap with training data and label any non-decontaminated evaluation as diagnostic.
 
@@ -105,7 +105,7 @@ The corpus is not itself the benchmark. The benchmark is the complete model, dat
 
 ### 4.3 Token and compute budget
 
-Do not use the example `--steps 5000` as a research justification. First run a small baseline-only pilot on the actual hardware to measure tokens/sec, memory, validation cadence, and seed-to-seed validation variation. From the available compute allocation, set a fixed token budget and checkpoint schedule that all treatment arms can complete. Record this decision before opening treatment comparisons. Keep the primary comparisons token-matched; separately report wall-clock and accelerator-hours because the controllers may have different costs.
+Do not use the example `--steps 5000` as a research justification. First run a baseline-only feasibility pilot on the actual hardware to measure tokens/sec, memory, validation cadence, and set a feasible token budget; it cannot estimate the paired treatment-effect variance by itself. Then use a separate development block containing the primary paired methods to estimate paired variance and compute the confirmatory seed count against a predeclared minimum practically important effect. Keep final comparisons token-matched; separately report wall-clock and accelerator-hours because controllers may have different costs. The development seeds are excluded from confirmatory analysis.
 
 Use the same initialization seed and saved initial weights for each paired arm, the same pretokenized batch sequence, optimizer and schedule, global batch, and exact number of tokens. Training trajectories naturally diverge after the controllers route differently; do not force later RNG states to match. Record all run failures and exclude no run based on outcome. If a run is excluded for a predeclared technical failure, rerun its entire matched seed block and preserve the failed artifacts.
 
@@ -126,46 +126,15 @@ The first full protocol should use per-expert capacity and the pinned `probs` to
 
 Analyze the theorem's exact condition as an observed stratum, not as an assumption inferred from capacity factor. Report results for all steps and separately for (i) all experts saturated, (ii) partial saturation, and (iii) no drops. The conditioning event is measured from pre-update counts and must not be selected based on outcome.
 
-## 6. Baselines and factorial design
+## 6. Baseline methods and comparison design
 
-### 6.1 Required baselines
-
-All baselines use the same architecture, score function, capacity/drop policy, data order, seed pairing, optimizer, training tokens, and execution flags unless the baseline definition requires otherwise.
-
-| Arm | Balancing mechanism | Purpose |
-|---|---|---|
-| No balancing | No auxiliary load loss and no bias update | Measures unconstrained router behavior and drop/quality reference |
-| Standard auxiliary load-balancing loss | Megatron's documented auxiliary-loss router with coefficient fixed from the pilot and then frozen | Represents the loss-based balancing family |
-| Native admitted-count bias update | Unmodified pinned Megatron expert-bias controller | Current system reference and relevant admitted-count policy |
-| Matched admitted-feedback bias | Same adapter/update rate as requested arm, but input counts are post-drop admissions | Primary signal ablation control |
-| Matched requested-feedback bias | Same adapter/update rate as admitted arm, but input counts are pre-drop requests | Primary signal intervention |
-
-The matched requested/admitted pair isolates the feedback signal. The native bias controller measures how the adapter's instrumentation/wiring compares with stock framework behavior. The auxiliary-loss method is a distinct family, not a signal-only ablation. Do not call any one method “the standard” across all MoE implementations; state the exact implementation and configuration.
-
-### 6.2 Core versus secondary factors
-
-Primary signal comparison: global requested versus global admitted counts, same signed-bias update, and same predeclared update rate. The primary efficacy condition is the declared 0.75 scarcity stress cell; 1.0 and 1.25 are secondary operating-point replications, and dropping-disabled is the negative control. Report the complete capacity-by-controller interaction rather than pooling the four conditions into one number.
-
-Secondary comparison: rank-local signed actions averaged to synchronized bias versus global-count update. This changes the information aggregation and controller law, so do not pool it into the primary requested/admitted estimate.
-
-Initial full matrix using the current launcher structure:
-
-- 4 capacity conditions × 5 required arms × 5 seeds = 100 primary/global runs.
-- If local-scope requested and admitted variants are retained: add 4 capacity conditions × 2 feedback signals × 5 seeds = 40 secondary runs, for 140 total.
-
-This is a design count, not a compute commitment. If the budget is smaller, preserve the paired requested/admitted arms and the no-drop control first; reduce secondary scope arms before reducing the primary comparison's seed count or dropping its capacity conditions. Use a pre-run pilot to estimate seed variance and set the final sample size to detect the predeclared minimum practically important NLL difference. Five seeds are the current protocol's starting design, not proof of adequate power.
-
-### 6.3 Hyperparameter fairness
-
-Do not select the requested arm's update rate on the test/validation results and then hold the admitted arm to a different search budget. Use a small, predeclared grid of shared rates for both signal arms; use the same number of pilot runs and the same selection rule. Choose the auxiliary-loss coefficient with its own declared pilot because it is a different method. Freeze all selected values before the final seed block. Report the full pilot range and selected value.
-
-The formal controller and signed-bias controller have different parameterizations; never transfer an \(\eta\) or bias-rate value between them as though they were equal. For Track A, declare \(\eta,\gamma,\delta\) and use the formal equations. For Track B, declare Megatron's signed update rate and report it separately.
+The current candidate lineup, revised after checking the September 2026 EQB/LEI paper, is in [the current comparison lineup](final_comparison_lineup.md). The [dedicated experiment comparison design](experiment_comparison_design.md) specifies all nine candidate arms, method-admission gates, factor levels, parameters, outcome estimands, pilot/power separation, and the current run-count rule. That file supersedes the earlier seven-arm and 140-run statements in this protocol. Keep the roles distinct: requested/admitted is the causal signal pair; published algorithms are secondary comparisons; no-balancing is the control; the native Megatron update is parity/overhead only.
 
 ## 7. Run sequence and launch gates
 
-### Gate 0 — Freeze data and paper protocol
+### Gate 0 — Freeze source identity and paper protocol
 
-Create and hash the data/tokenizer manifest; fix the exact Megatron SHA, model configuration, capacity set, controller definitions, evaluation split, token budget, seed list, primary outcome, and analysis script hash. Publish this preregistration internally before treatment results are inspected.
+Resolve and record the full FineWeb dataset commit, complete source-file listing, tokenizer/model candidate, split and shard-selection rules, exact Megatron SHA, model configuration, capacity set, controller definitions, primary outcome, and analysis script hash. The baseline-only feasibility pilot may set the token budget and resulting final subset size; it must not be used to estimate paired treatment variance. After source-compatible method implementations and tuning on development seeds, calculate the paired-variance-based confirmatory seed count, then freeze the seed list, data manifest, token budget, and analysis plan before confirmatory outcomes are inspected.
 
 ### Gate 1 — Source and telemetry audit
 
@@ -177,7 +146,7 @@ Run the existing one-GPU smoke and matched drop-off arms. This is a software/wir
 
 ### Gate 3 — Real-data baseline pilot
 
-Run only a short no-balancing and native-baseline pilot on the frozen real corpus. Confirm input pipeline, train/validation separation, token accounting, stable loss, correct evaluation split, usable logging, and a feasible fixed token budget. This pilot is not used for final efficacy claims.
+Run only a short no-balancing and native-baseline feasibility pilot on the separately selected deterministic pilot subset. Confirm input pipeline, train/validation separation, token accounting, stable loss, correct evaluation split, usable logging, throughput, memory, and validation cadence. Use these measurements to set a feasible token budget and checkpoint schedule, not paired treatment variance. Then materialize and hash the final subset. A distinct paired M2/M3 development block estimates treatment variance and supports the seed-count calculation; those runs are not part of confirmatory claims.
 
 ### Gate 4 — Real-router prevalence/replay
 
@@ -248,9 +217,9 @@ The inspected code already provides a pinned Megatron adapter, a mock-data smoke
 4. **Freeze compute budget from a baseline pilot.** The README's 5,000-step command is illustrative; steps/tokens, evaluation checkpoints, seeds, and power must be justified and recorded before full runs.
 5. **Add instrumentation overhead profiling.** Compare native admitted baseline, adapter admitted, and adapter requested under the same no-drop and drop-enabled conditions; isolate hook/logging overhead from count-collection cost and training noise.
 6. **Use a real, fingerprinted corpus and fixed tokenizer/split.** The mock smoke is never evidence. Add overlap checks for external evaluation sets.
-7. **Reconcile formal-update parameter notation.** The code and paper formal core use \(\eta\gamma\), while the canonical `formal.md` generic update omits explicit \(\gamma\). This is harmless to the common-mode freeze conclusion, but normalize the notation before quantitative step-size comparisons.
+7. **Keep formal-update parameter notation aligned.** The generic dynamics in the canonical formal document now use the same \(\eta\gamma\) pressure scale as the implementation. Recheck this convention if controller equations or quantitative step-size results are changed.
 
-The launcher currently expands the three capacity levels into 105 runs for five seeds (21 cells/seed). Adding 0.75 yields 140 runs if local-scope secondary arms are retained (28 cells/seed). Update the run-count documentation and artifact schemas together; do not assume the old count remains correct.
+The currently implemented launcher is a legacy profile and does not implement the current candidate nine-arm lineup. The candidate design is four capacity conditions × nine arms × $N$ powered confirmatory seeds, plus development, power-pilot, and native parity/overhead runs; $N$ is not yet known. Remove rank-local scope variants from the primary method count; if retained as a later systems ablation, count and report them separately. Update launcher, run-count documentation, method implementations, and artifact schemas together before treatment training.
 
 ## 12. Online sources checked for this protocol
 
@@ -258,7 +227,10 @@ The launcher currently expands the three capacity levels into 105 runs for five 
 - [NVIDIA Megatron Core MoE documentation](https://docs.nvidia.com/megatron-core/developer-guide/latest/user-guide/features/moe.html): current capacity, router bias, auxiliary loss, and token-drop configuration surface. The study pins a source revision separately because these docs evolve.
 - [Megatron Core router API](https://docs.nvidia.com/megatron-core/developer-guide/latest/apidocs/core/core.transformer.moe.router.html): router ordering and distinction between scores, routing maps, and optional dropping.
 - [Loss-Free Balancing](https://arxiv.org/abs/2408.15664) and [DeepSeek-V3 technical report](https://arxiv.org/abs/2412.19437): count-driven expert-bias balancing is established prior art and should be included as a system baseline, not claimed as the project's invention.
-- [FineWeb](https://arxiv.org/abs/2406.17557): candidate documented public pretraining corpus; the exact dataset revision and license still need to be frozen in the experiment manifest.
+- [Kimi K3: Open Frontier Intelligence](https://arxiv.org/abs/2607.24653) and [ID Balancing](https://arxiv.org/abs/2609.39137): current score-quantile and integral-derivative bias-control methods; see the method-selection document for exact role and implementation requirements.
+- [Exact Quantile Balancing and Load-Error Injection](https://arxiv.org/abs/2609.28053): newer exact global-quantile and score-gradient comparators, added to the candidate lineup in the dedicated design.
+- [φ-Balancing, ICML 2026](https://proceedings.mlr.press/v306/chen26br.html): recent population-load objective comparator.
+- [FineWeb](https://arxiv.org/abs/2406.17557): recommended broad-domain public pretraining source; use `HuggingFaceFW/fineweb`, `sample-10BT`, and freeze the exact dataset commit and selected files using the linked data protocol.
 - [Paloma](https://arxiv.org/abs/2312.10523): candidate broad-domain language-model-fit evaluation; use its versioned protocol and report domain-level results if selected.
 
 These sources motivate the benchmark ingredients. They do not certify the experimental setup or prove that a proposed outcome will occur. The protocol is the project's preregistered design; the pinned code, actual telemetry, and run artifacts determine whether each requirement was met.
