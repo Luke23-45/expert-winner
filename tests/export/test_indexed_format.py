@@ -1,0 +1,132 @@
+"""Byte-level tests for the Megatron MMap index format transcription."""
+
+from __future__ import annotations
+
+import struct
+
+import numpy as np
+import pytest
+
+from moe_bench.data.errors import ExportError
+from moe_bench.export.indexed_format import (
+    INDEX_HEADER,
+    TOKEN_DTYPE_CODE,
+    read_index,
+    write_data,
+    write_index,
+)
+
+
+def _write_simple(tmp_path, name="t.idx", lengths=(4, 2, 9)):
+    lengths_array = np.asarray(lengths, dtype=np.int64)
+    docs = np.arange(lengths_array.size + 1, dtype=np.int64)
+    path = tmp_path / name
+    write_index(path, lengths_array, dtype_code=TOKEN_DTYPE_CODE, document_indices=docs)
+    return path, lengths_array, docs
+
+
+def test_golden_header_bytes(tmp_path):
+    path, lengths, _docs = _write_simple(tmp_path)
+    raw = path.read_bytes()
+    assert raw[:9] == INDEX_HEADER == b"MMIDIDX\x00\x00"
+    assert struct.unpack_from("<Q", raw, 9)[0] == 1
+    assert struct.unpack_from("<B", raw, 17)[0] == TOKEN_DTYPE_CODE == 4
+    assert struct.unpack_from("<Q", raw, 18)[0] == 3  # sequence count
+    assert struct.unpack_from("<Q", raw, 26)[0] == 3  # document count
+    # int32 lengths then int64 pointers then int64 document indices.
+    assert raw[34:46] == lengths.astype("<i4").tobytes()
+    pointers = np.cumsum(np.concatenate([[0], lengths[:-1]]), dtype=np.int64) * 4
+    assert raw[46:70] == pointers.astype("<i8").tobytes()
+    assert raw[70:102] == np.arange(4, dtype="<i8").tobytes()
+
+
+def test_read_index_roundtrip(tmp_path):
+    path, lengths, docs = _write_simple(tmp_path)
+    meta = read_index(path)
+    assert meta.sequence_count == 3
+    assert meta.document_count == 3
+    assert meta.dtype_code == TOKEN_DTYPE_CODE
+    assert meta.sequence_lengths.tolist() == lengths.tolist()
+    assert meta.document_indices.tolist() == docs.tolist()
+    expected_pointers = (np.cumsum(lengths) - lengths) * 4
+    assert meta.sequence_pointers.tolist() == expected_pointers.tolist()
+    assert meta.token_total == int(lengths.sum())
+
+
+def test_read_index_rejects_bad_magic(tmp_path):
+    path, *_ = _write_simple(tmp_path)
+    raw = bytearray(path.read_bytes())
+    raw[0] = 0x58
+    path.write_bytes(bytes(raw))
+    with pytest.raises(ExportError, match="magic"):
+        read_index(path)
+
+
+def test_read_index_rejects_bad_version(tmp_path):
+    path, *_ = _write_simple(tmp_path)
+    raw = bytearray(path.read_bytes())
+    raw[9] = 0x2A
+    path.write_bytes(bytes(raw))
+    with pytest.raises(ExportError, match="version"):
+        read_index(path)
+
+
+def test_read_index_rejects_truncated_file(tmp_path):
+    path, *_ = _write_simple(tmp_path)
+    raw = path.read_bytes()
+    path.write_bytes(raw[:-8])
+    with pytest.raises(ExportError, match="layout"):
+        read_index(path)
+
+
+def test_read_index_rejects_pointer_drift(tmp_path):
+    path, *_ = _write_simple(tmp_path)
+    raw = bytearray(path.read_bytes())
+    # Flip a byte inside the pointers array (offset 50, second pointer).
+    raw[58] ^= 0xFF
+    path.write_bytes(bytes(raw))
+    with pytest.raises(ExportError, match="pointers"):
+        read_index(path)
+
+
+def test_write_index_rejects_unanchored_documents(tmp_path):
+    lengths = np.asarray([3, 4], dtype=np.int64)
+    with pytest.raises(ExportError, match="anchor"):
+        write_index(
+            tmp_path / "x.idx", lengths, dtype_code=4, document_indices=np.array([1, 2, 3])
+        )
+    with pytest.raises(ExportError, match="monotone"):
+        write_index(
+            tmp_path / "y.idx", lengths, dtype_code=4, document_indices=np.array([0, 2, 1])
+        )
+
+
+def test_write_index_rejects_negative_lengths(tmp_path):
+    with pytest.raises(ExportError, match="nonnegative"):
+        write_index(
+            tmp_path / "n.idx",
+            np.asarray([3, -1], dtype=np.int64),
+            dtype_code=4,
+            document_indices=np.array([0, 1, 2]),
+        )
+
+
+def test_write_index_rejects_int32_overflow(tmp_path):
+    with pytest.raises(ExportError, match="int32"):
+        write_index(
+            tmp_path / "big.idx",
+            np.asarray([2**31], dtype=np.int64),
+            dtype_code=4,
+            document_indices=np.array([0, 1]),
+        )
+
+
+def test_write_data_validates_int32_bounds(tmp_path):
+    target = tmp_path / "d.bin"
+    size = write_data(target, [np.asarray([1, 2, 3], dtype=np.int64)])
+    assert size == 12
+    assert np.fromfile(target, dtype="<i4").tolist() == [1, 2, 3]
+    with pytest.raises(ExportError, match="int32"):
+        write_data(tmp_path / "bad.bin", [np.asarray([2**31], dtype=np.int64)])
+    with pytest.raises(ExportError, match="aligned"):
+        write_data(tmp_path / "mis.bin", [b"\x01\x02\x03"])

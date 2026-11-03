@@ -3,19 +3,49 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "moe-control"
+name = "moe-bench"
 version = "0.1.0"
-description = "Deterministic closed-loop routing control experiment: requested vs admitted load feedback under capacity saturation."
+description = "Clean-room real-workload benchmark for requested vs admitted MoE routing feedback: pinned FineWeb data builds, telemetry, and paired-seed analysis."
 requires-python = ">=3.10"
 dependencies = [
-    "torch",
-    "hydra-core>=1.3",
-    "pyarrow>=14",
     "numpy",
+    "pyarrow>=14",
+    "huggingface_hub>=0.24",
+    "transformers>=4.44",
+    "tqdm>=4.66",
+    "hydra-core>=1.3",
+    "torch",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff",
 ]
 
 [project.scripts]
-moe-control = "moe_control.cli:entry"
+moe-bench = "moe_bench.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["moe_bench*"]
+
+[tool.setuptools.package-data]
+moe_bench = [
+    "config/**/*.yaml",
+    "py.typed",
+    "bench/adapters/patches/*.patch",
+    "bench/adapters/sitecustomize/*.py",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+addopts = "--tb=short"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]

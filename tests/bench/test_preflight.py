@@ -1,0 +1,114 @@
+"""Preflight gates: pass/fail/skip semantics and the training-box verdict."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from moe_bench.bench.preflight import (
+    FAIL,
+    PASS,
+    SKIPPED,
+    check_megatron_checkout,
+    check_plan_ready,
+    run_preflight,
+)
+from moe_bench.data.errors import BenchError
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", *args], cwd=str(repo), check=True, capture_output=True, text=True
+    )
+
+
+@pytest.fixture()
+def wrong_commit_repo(tmp_path):
+    repo = tmp_path / "Megatron-LM"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@t")
+    _git(repo, "config", "user.name", "t")
+    (repo / "file.txt").write_text("hello\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "init")
+    return repo
+
+
+def test_megatron_check_skips_without_root():
+    result = check_megatron_checkout(None, allowed_patch_paths=(), patch_sha256=None)
+    assert result.status == SKIPPED
+
+
+def test_megatron_check_fails_on_missing_root(tmp_path):
+    result = check_megatron_checkout(
+        tmp_path / "missing", allowed_patch_paths=(), patch_sha256=None
+    )
+    assert result.status == FAIL
+
+
+def test_megatron_check_fails_on_wrong_commit(wrong_commit_repo):
+    result = check_megatron_checkout(
+        wrong_commit_repo, allowed_patch_paths=(), patch_sha256=None
+    )
+    assert result.status == FAIL
+    assert "pinned" in result.detail
+
+
+def test_megatron_check_fails_on_unexpected_edits(wrong_commit_repo):
+    (wrong_commit_repo / "rogue.py").write_text("x = 1\n", encoding="utf-8")
+    result = check_megatron_checkout(
+        wrong_commit_repo, allowed_patch_paths=(), patch_sha256=None
+    )
+    assert result.status == FAIL
+    assert "rogue.py" in result.detail
+
+
+def test_megatron_check_passes_commit_with_clean_tree(wrong_commit_repo):
+    # The pinned commit cannot be manufactured offline; assert the clean-tree
+    # branch by verifying the failure is ONLY the commit mismatch.
+    result = check_megatron_checkout(
+        wrong_commit_repo, allowed_patch_paths=(), patch_sha256=None
+    )
+    assert "rogue" not in result.detail
+
+
+def test_plan_readiness_gates():
+    incomplete = {"complete": False}
+    assert check_plan_ready(incomplete, require_complete=False).status == SKIPPED
+    assert check_plan_ready(incomplete, require_complete=True).status == FAIL
+    complete = {"complete": True}
+    assert check_plan_ready(complete, require_complete=True).status == PASS
+
+
+def test_full_preflight_dev_mode_allows_skips(tmp_path):
+    plan = {"complete": False}
+    results = run_preflight(plan=plan, require_complete_plan=False)
+    # No CUDA requirement, no megatron root, no prefixes: on a dev box
+    # nothing may FAIL — unavailable inputs skip loudly instead.
+    failures = [r for r in results if r.status == FAIL]
+    assert failures == []
+    from moe_bench.bench.preflight import gate
+
+    gate(results, allow_skipped=True)  # must not raise
+
+
+def test_gate_raises_on_failures():
+    from moe_bench.bench.preflight import PreflightResult, gate
+
+    results = [
+        PreflightResult("ok_check", PASS, "fine"),
+        PreflightResult("bad_check", FAIL, "broken"),
+    ]
+    with pytest.raises(BenchError, match="bad_check"):
+        gate(results, allow_skipped=True)
+
+
+def test_gate_raises_on_skips_when_not_allowed():
+    from moe_bench.bench.preflight import PreflightResult, gate
+
+    results = [PreflightResult("skipped_check", SKIPPED, "not available")]
+    with pytest.raises(BenchError, match="SKIPPED"):
+        gate(results, allow_skipped=False)

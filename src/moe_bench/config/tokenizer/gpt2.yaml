@@ -1,0 +1,28 @@
+# Initial pinned tokenizer candidate (dataset protocol section 5/8: tokenizer
+# repo, full revision, and file hashes are recorded and fixed across arms).
+name: gpt2
+
+repo_id: openai-community/gpt2
+# REQUIRED before tokenize/pack: full 40-character tokenizer repo commit.
+# Resolved and recorded by `moe-bench data acquire-tokenizer`.
+revision: null
+
+# Tokenizer repository files to acquire and hash. Megatron consumes this
+# directory via --tokenizer-type HuggingFaceTokenizer --tokenizer-model <dir>.
+files:
+  - tokenizer.json
+  - tokenizer_config.json
+  - vocab.json
+  - merges.txt
+  - special_tokens_map.json
+
+# Selection rationale (recorded 2026-10-28):
+# * Non-gated repository: a reproducible pinned acquisition needs no license
+#   acceptance or token. Most NVIDIA Nemotron repos are gated and use ~128K
+#   vocabularies; on the controlled 768-hidden model a 128K embedding table
+#   would dominate the parameter count.
+# * FineWeb's token_count planning metadata is GPT-2-based, so shard-supply
+#   estimates align with the authoritative pinned tokenizer.
+# * 50,257-vocab BPE keeps the embedding modest for the controlled model.
+# Changing the tokenizer is a new data-protocol version and a full rebuild
+# (dataset protocol section 4.2).

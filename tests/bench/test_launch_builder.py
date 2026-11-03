@@ -1,0 +1,225 @@
+"""Command builder: ownership rules, arm wiring, and env composition."""
+
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+from moe_bench.bench.launch_builder import (
+    FLAG_BIAS_UPDATE_RATE,
+    FLAG_CAPACITY_FACTOR,
+    FLAG_NUM_EXPERTS,
+    FLAG_ROUTER_TOPK,
+    FLAG_SCORE_FUNCTION,
+    FLAG_SEED,
+    FLAG_TOKENIZER_MODEL,
+    FLAG_TRAIN_SAMPLES,
+    LaunchConfig,
+    bind_run_environment,
+    build_run_command,
+)
+from moe_bench.bench.protocol import default_protocol, write_plan
+from moe_bench.data.errors import BenchError
+
+
+def _complete_plan(tmp_path):
+    protocol = dataclasses.replace(
+        default_protocol(
+            seeds=(1,),
+            arm_ids=("M0", "M2", "M3"),
+            capacity_names=("disabled", "stress_075"),
+            token_budget=4096,
+            data_manifest_sha256="a" * 64,
+            seed_provenance="power-calculated",
+        ),
+    )
+    return write_plan(protocol, tmp_path / "plan.json")
+
+
+def _incomplete_plan(tmp_path):
+    return write_plan(
+        default_protocol(seeds=(1,), arm_ids=("M0", "M2", "M3")), tmp_path / "incomplete.json"
+    )
+
+
+@pytest.fixture(scope="module")
+def env_paths(tmp_path_factory):
+    root = tmp_path_factory.mktemp("builder")
+    megatron_root = root / "Megatron-LM"
+    megatron_root.mkdir()
+    (megatron_root / "pretrain_gpt.py").write_text("# entry\n", encoding="utf-8")
+    for name in ("train", "valid", "test"):
+        (root / f"data_{name}").write_text("prefix\n", encoding="utf-8")
+    tokenizer_dir = root / "tokenizer"
+    tokenizer_dir.mkdir()
+    sitecustomize_dir = root / "sitecustomize"
+    sitecustomize_dir.mkdir()
+    (sitecustomize_dir / "sitecustomize.py").write_text("# bootstrap\n", encoding="utf-8")
+    return {
+        "megatron_root": megatron_root,
+        "data_train": root / "data_train",
+        "data_valid": root / "data_valid",
+        "data_test": root / "data_test",
+        "tokenizer_dir": tokenizer_dir,
+        "sitecustomize_dir": sitecustomize_dir,
+    }
+
+
+def _config(env_paths, **overrides) -> LaunchConfig:
+    values = dict(
+        megatron_root=env_paths["megatron_root"],
+        megatron_script=None,
+        nproc_per_node=2,
+        device_ids="0,1",
+        data_train_prefix=env_paths["data_train"],
+        data_valid_prefix=env_paths["data_valid"],
+        data_test_prefix=env_paths["data_test"],
+        tokenizer_dir=env_paths["tokenizer_dir"],
+        sitecustomize_dir=env_paths["sitecustomize_dir"],
+        extra_args=(),
+        scope="global",
+        allow_incomplete_plan=False,
+    )
+    values.update(overrides)
+    return LaunchConfig(**values)
+
+
+def _cells(plan):
+    return {cell["cell_id"]: cell for cell in plan["cells"]}
+
+
+def _cell_by_arm(plan, arm, capacity):
+    for cell in plan["cells"]:
+        if cell["arm_id"] == arm and cell["capacity_name"] == capacity:
+            return cell["cell_id"]
+    raise AssertionError("cell missing")
+
+
+def test_primary_stress_command_is_fully_frozen(env_paths, tmp_path):
+    import sys
+
+    plan = _complete_plan(tmp_path)
+    command = build_run_command(
+        plan, _cell_by_arm(plan, "M3", "stress_075"), _config(env_paths)
+    )
+    argv = command["argv"]
+    assert argv[0] == sys.executable
+    assert argv[1:3] == ["-m", "torch.distributed.run"]
+    assert "--nproc-per-node=2" in argv
+    assert "--device-ids=0,1" in argv
+    assert argv[4] == str(env_paths["megatron_root"] / "pretrain_gpt.py")
+    joined = dict(zip(argv, argv[1:]))
+    assert joined[FLAG_NUM_EXPERTS] == "8"
+    assert joined[FLAG_ROUTER_TOPK] == "2"
+    assert joined[FLAG_CAPACITY_FACTOR] == "0.75"
+    assert joined[FLAG_SCORE_FUNCTION] == "sigmoid"
+    assert joined[FLAG_SEED] == "1"
+    assert joined[FLAG_BIAS_UPDATE_RATE] == "0.001"
+    assert joined[FLAG_TRAIN_SAMPLES] == "2"  # 4096 // 2048
+    assert joined[FLAG_TOKENIZER_MODEL] == str(env_paths["tokenizer_dir"])
+    assert command["signal"] == "requested"
+
+
+def test_disabled_cell_omits_capacity_and_runs_no_controller(env_paths, tmp_path):
+    plan = _complete_plan(tmp_path)
+    command = build_run_command(
+        plan, _cell_by_arm(plan, "M0", "disabled"), _config(env_paths)
+    )
+    assert FLAG_CAPACITY_FACTOR not in command["argv"]
+    assert command["signal"] == "none"
+    assert command["env"]["MOE_BENCH_ARM"] == "none"
+
+
+def test_admitted_arm_maps_to_the_admitted_signal(env_paths, tmp_path):
+    plan = _complete_plan(tmp_path)
+    command = build_run_command(
+        plan, _cell_by_arm(plan, "M2", "stress_075"), _config(env_paths)
+    )
+    assert command["signal"] == "admitted"
+    assert command["env"]["MOE_BENCH_SCOPE"] == "global"
+
+
+def test_owned_flags_are_refused_in_extra_args(env_paths, tmp_path):
+    plan = _complete_plan(tmp_path)
+    for flag in (FLAG_NUM_EXPERTS, FLAG_SEED, FLAG_CAPACITY_FACTOR):
+        with pytest.raises(BenchError, match="owned by the builder"):
+            build_run_command(
+                plan,
+                _cell_by_arm(plan, "M3", "stress_075"),
+                _config(env_paths, extra_args=(flag, "16")),
+            )
+
+
+def test_denied_flags_are_refused_outright(env_paths, tmp_path):
+    plan = _complete_plan(tmp_path)
+    for flag in ("--moe-router-fusion", "--mock-data", "--moe-pad-expert-input-to-capacity"):
+        with pytest.raises(BenchError, match="denied"):
+            build_run_command(
+                plan,
+                _cell_by_arm(plan, "M3", "stress_075"),
+                _config(env_paths, extra_args=(flag,)),
+            )
+
+
+def test_ungated_candidate_arms_are_not_wired(env_paths, tmp_path):
+    protocol = dataclasses.replace(
+        default_protocol(
+            seeds=(1,),
+            arm_ids=("M0", "M2", "M3", "M4"),
+            capacity_names=("disabled",),
+            token_budget=4096,
+            data_manifest_sha256="a" * 64,
+            seed_provenance="power-calculated",
+            gated_arms=("M4",),
+        ),
+    )
+    plan = write_plan(protocol, tmp_path / "gated.json")
+    with pytest.raises(BenchError, match="not wired"):
+        build_run_command(plan, _cell_by_arm(plan, "M4", "disabled"), _config(env_paths))
+
+
+def test_incomplete_plan_gates_treatment_launches(env_paths, tmp_path):
+    plan = _incomplete_plan(tmp_path)
+    with pytest.raises(BenchError, match="incomplete"):
+        build_run_command(
+            plan, _cell_by_arm(plan, "M3", "stress_075"), _config(env_paths)
+        )
+    # The dev allowance still refuses the PRIMARY stress cell.
+    with pytest.raises(BenchError, match="primary stress cell"):
+        build_run_command(
+            plan,
+            _cell_by_arm(plan, "M3", "stress_075"),
+            _config(env_paths, allow_incomplete_plan=True),
+        )
+    # And it permits the negative-control cell for wiring smokes.
+    command = build_run_command(
+        plan,
+        _cell_by_arm(plan, "M0", "disabled"),
+        _config(env_paths, allow_incomplete_plan=True),
+    )
+    assert command["signal"] == "none"
+
+
+def test_local_scope_is_a_controller_only_factor(env_paths, tmp_path):
+    plan = _complete_plan(tmp_path)
+    command = build_run_command(
+        plan, _cell_by_arm(plan, "M3", "stress_075"), _config(env_paths, scope="local")
+    )
+    assert command["scope"] == "local"
+    with pytest.raises(BenchError, match="scope factor"):
+        build_run_command(
+            plan, _cell_by_arm(plan, "M0", "disabled"), _config(env_paths, scope="local")
+        )
+
+
+def test_bind_run_environment_points_telemetry_into_the_run_dir(env_paths, tmp_path):
+    plan = _complete_plan(tmp_path)
+    command = build_run_command(
+        plan, _cell_by_arm(plan, "M3", "stress_075"), _config(env_paths)
+    )
+    run_dir = tmp_path / "run"
+    env = bind_run_environment(command, run_dir)
+    assert env["MOE_BENCH_TELEMETRY_DIR"] == str(run_dir / "telemetry")
+    assert env["MOE_BENCH_RUN_ID"] == command["cell_id"]
+    assert env["MEGATRON_ROOT"] == str(env_paths["megatron_root"])

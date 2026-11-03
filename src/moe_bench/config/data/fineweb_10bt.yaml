@@ -1,0 +1,57 @@
+# FineWeb sample-10BT source configuration (dataset protocol section 1/3).
+name: fineweb_10bt
+
+repo_id: HuggingFaceFW/fineweb
+dataset_config: sample-10BT
+# Repository path prefix holding the parquet shards for this configuration.
+source_prefix: sample/10BT/
+
+# REQUIRED before acquire/build: full 40-character dataset commit SHA.
+# Resolved and recorded by `moe-bench data resolve-source`; a moving branch or
+# abbreviated SHA is rejected (dataset protocol section 3, principle 1).
+revision: null
+
+# The Hub card metadata declares the license family tag "odc-by"; the full
+# "ODC-By 1.0" name is stated in the card body, which resolve-source
+# snapshots at the pinned revision. Recorded verbatim per the dataset
+# protocol ("Record license ... in the data manifest").
+license: odc-by
+card_url: https://huggingface.co/datasets/HuggingFaceFW/fineweb
+
+# Row fields used by the document build.
+text_field: text
+id_field: id
+# FineWeb's GPT-2 token_count column is PLANNING metadata only (shard
+# selection estimates). Authoritative counts always come from the pinned
+# model tokenizer (dataset protocol sections 1 and 5).
+token_count_field: token_count
+
+# Versioned protocol salts (main.yaml protocol.name must be bumped if these
+# ever change). Implemented verbatim in moe_bench.data.hashing.
+salts:
+  shard: moe-feedback-shard-v1
+  split: moe-feedback-data-split-v1
+  order: moe-feedback-data-order-v1
+
+# Document-hash split boundaries: u/2^64 < train_max -> train;
+# train_max <= u/2^64 < validation_max -> validation; otherwise test
+# (dataset protocol section 4.2). 98/1/1 by document ID.
+split_fractions:
+  train_max: 0.98
+  validation_max: 0.99
+
+# Controlled initial training model sequence length (benchmark protocol 4.1).
+sequence_length: 2048
+
+# REQUIRED before `data pack` freezes the final subset: the training-token
+# budget is set after the baseline-only pilot, then frozen for all arms
+# (dataset protocol sections 2/5). Null refuses to pass `data verify`.
+token_budget: null
+
+eod_appended: true
+
+dedup:
+  # Exact normalized-text dedup within the selected pool, before the split;
+  # collisions retain the lexicographically smallest stable source ID and log
+  # every discarded ID (dataset protocol section 4.1).
+  policy: exact-normalized-text-before-split

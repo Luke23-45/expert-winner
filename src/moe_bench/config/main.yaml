@@ -1,0 +1,24 @@
+# Hydra compose root for moe-bench.
+#
+# The data protocol is the scientific parent: docs/implementation_plan/
+# dataset_snapshot_and_subset_protocol.md. Every pinned identity (dataset
+# revision, tokenizer revision, token budget) starts as null and MUST be
+# resolved by a bench stage and frozen before treatment runs; stages refuse
+# to emit final manifests while placeholders remain (protocol section 8).
+defaults:
+  - data: fineweb_10bt
+  - tokenizer: gpt2
+  - build: default
+  - _self_
+
+protocol:
+  # Data-protocol identity. Any change to split salts, fractions, canonical
+  # normalization, dedup, or ordering rules requires a NEW name/version and a
+  # full rebuild; never edit these values in place (protocol section 4.2).
+  name: moe-feedback-data-v1
+  version: 1
+
+hydra:
+  output_subdir: null
+  job:
+    chdir: false

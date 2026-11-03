@@ -1,0 +1,15 @@
+# Mechanical build parameters. These never affect dataset identity (they are
+# performance knobs), so they live outside the protocol manifest fields.
+name: default
+
+# Tokenization flush window: documents buffered before flushing the int32
+# token stream and index to disk (bounded-memory streaming).
+flush_documents: 8192
+
+# Packing flush window: packed rows buffered before flushing the packed
+# stream to disk. 4096 rows at stride 2049 is a ~34 MiB int32 buffer.
+flush_rows: 4096
+
+# Packed token storage dtype. int32 halves storage vs int64 and covers any
+# vocab < 2^31; the reader enforces the dtype on load.
+dtype: int32

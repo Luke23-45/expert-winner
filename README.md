@@ -9,6 +9,18 @@ This repository studies how capacity admission affects feedback control in spars
 - This evidence does not establish language-model quality gains, behavior on real router traces, universal superiority of requested feedback, deployment telemetry limits, or a separation from adaptive-testing theory.
 - The real-workload study is planned in [docs/implementation_plan/real_workload_benchmark_protocol.md](docs/implementation_plan/real_workload_benchmark_protocol.md); the existence of this protocol does not mean the study has run.
 
+## Repository layout
+
+- [src/moe_bench/](docs/moe_bench_architecture.md) — the clean-room real-workload benchmark (data pipeline, Track A formal replay, Megatron export, Track B experiment harness). See [the architecture map](docs/moe_bench_architecture.md) for the module-by-module tour, the CLI surface, the gate mapping, and the training-box verification checklist. Console script: `moe-bench`.
+- [dev_src/](dev_src/) — the archived synthetic simulator (`moe_control`) and its configs; historical evidence only, never imported by the bench.
+- [docs/](docs/) — the central claim, formal definitions, implementation plans (real-workload protocol, comparison design, dataset protocol, baseline selection), and [research history](docs/research_history/README.md) (v1–v3 reports, literature reviews, feedback, superseded drafts).
+- `experiments/` — the archived exploratory Megatron launcher and the pre-data central-claim audit suite.
+- `tests/` — the bench test suite (offline, deterministic; mirrors the package layout).
+
+## The moe-bench pipeline in one line
+
+`moe-bench data resolve-source → acquire → acquire-tokenizer → build-documents → assign-splits → tokenize → build-order → pack → export megatron` freezes the corpus; `moe-bench replay run → analyze` validates the mechanism on real router scores; `moe-bench bench plan → preflight → launch-megatron → analyze` runs the paired nine-arm comparison. Every stage is fail-closed and writes hash-bound manifests; verification of the whole build is `moe-bench data verify`.
+
 ## Document map
 
 - [docs/central_claim/README.md](docs/central_claim/README.md): current result, evidence, and claim boundaries.
@@ -19,6 +31,5 @@ This repository studies how capacity admission affects feedback control in spars
 - [docs/implementation_plan/final_comparison_lineup.md](docs/implementation_plan/final_comparison_lineup.md): current nine-arm candidate comparison lineup and run-count rule.
 - [docs/implementation_plan/baseline_method_selection.md](docs/implementation_plan/baseline_method_selection.md): literature-reviewed controller and load-balancing comparison lineup.
 - [docs/implementation_plan/dataset_snapshot_and_subset_protocol.md](docs/implementation_plan/dataset_snapshot_and_subset_protocol.md): recommended FineWeb source, reproducible subset construction, and paired token-order rules.
+- [docs/moe_bench_architecture.md](docs/moe_bench_architecture.md): the clean-room implementation map (this repository's bench).
 - [docs/research_history/README.md](docs/research_history/README.md): archived experiment versions, literature reviews, feedback, and superseded drafts.
-
-The synthetic controller implementation remains in `src/moe_control/`. Earlier v1-v3 reports and their run artifacts are retained under `docs/research_history/` for audit and reproducibility.
