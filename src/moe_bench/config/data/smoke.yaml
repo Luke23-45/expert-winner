@@ -1,0 +1,52 @@
+# Smoke dataset configuration (smoke datamodule, Phase 1).
+#
+# Local authored pages under smoke_data/pages/ — NOT FineWeb. The revision
+# is the pages-tree content hash, pinned by `moe-bench data seed-smoke
+# --repin` and verified by every seed (see docs/implementation_plan/
+# smoke_datamodule_plan.md section 4.1). Never hand-edit it: re-pin.
+name: smoke
+
+repo_id: local/smoke
+dataset_config: smoke
+# Repository path prefix holding the parquet shard for this configuration.
+source_prefix: smoke/
+
+# Pinned by seed-smoke --repin (SHA-256 of the pages tree, first 40 hex).
+# Null until the first repin; builds fail closed while it is null.
+revision: 13b245aa79b203fa4958df71ad5566edf0129b92
+
+license: smoke-local
+card_url: https://github.com/Luke23-45/expert-winner/blob/main/smoke_data/README.md
+
+# Row fields used by the document build (same contract as FineWeb).
+text_field: text
+id_field: id
+# Planning metadata only (word count per paragraph). Authoritative counts
+# always come from the tokenizer at tokenize time.
+token_count_field: token_count
+
+# Smoke-specific salts: distinct from FineWeb so build identity is
+# self-describing and no cross-dataset digest confusion is possible.
+salts:
+  shard: moe-feedback-smoke-shard-v1
+  split: moe-feedback-smoke-split-v1
+  order: moe-feedback-smoke-order-v1
+
+# 80/10/10: with ~48 documents, all three splits are populated (asserted
+# at build time). FineWeb's 98/1/1 would risk empty eval splits here.
+split_fractions:
+  train_max: 0.80
+  validation_max: 0.90
+
+# Smoke scale, matching the smoke_model sequence length in protocol.yaml.
+# Smoke exports are therefore not token-comparable to paper exports (2048).
+sequence_length: 128
+
+# Null by design: the smoke budget is not frozen (same as FineWeb today).
+# Smoke bench plans are therefore INCOMPLETE and exclude the stress cell.
+token_budget: null
+
+eod_appended: true
+
+dedup:
+  policy: exact-normalized-text-before-split

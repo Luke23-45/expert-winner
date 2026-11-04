@@ -18,7 +18,7 @@ from typing import Sequence
 from moe_bench import __version__
 from moe_bench.data import acquire, checks, paths, pipeline, source, tokenizer as tokenizer_mod
 from moe_bench.data.errors import MoebenchError
-from moe_bench.settings import Settings, load_settings
+from moe_bench.settings import DATASET_GROUPS, Settings, dataset_overrides, load_settings
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,13 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         default=argparse.SUPPRESS,
         metavar="KEY=VALUE",
         help="Hydra config override, repeatable (e.g. --set data.revision=<sha>)",
+    )
+    parser.add_argument(
+        "--dataset",
+        default=argparse.SUPPRESS,
+        choices=sorted(DATASET_GROUPS),
+        help="dataset selection: named config-group pair (default: fineweb). "
+        "Applied before --set, so explicit --set overrides still win.",
     )
 
 
@@ -92,6 +99,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     acquire_tokenizer.add_argument("--revision", default=None)
     _add_common_args(acquire_tokenizer)
+
+    seed_smoke = data_sub.add_parser(
+        "seed-smoke", help="build the local smoke dataset tree (no network)"
+    )
+    seed_smoke.add_argument(
+        "--pages-dir",
+        default=None,
+        help="smoke pages directory (default: auto-found smoke_data/pages)",
+    )
+    seed_smoke.add_argument(
+        "--repin",
+        action="store_true",
+        help="re-pin the smoke revisions in the config groups from the current "
+        "pages (no build; commit the pages + yaml edits together)",
+    )
+    seed_smoke.add_argument(
+        "--force",
+        action="store_true",
+        help="rebuild an existing smoke dataset tree (deletes it first)",
+    )
+    _add_common_args(seed_smoke)
 
     build_documents = data_sub.add_parser(
         "build-documents", help="IDs, canonical text, dedup"
@@ -377,7 +405,7 @@ def _dispatch_export(args: argparse.Namespace) -> int:
     from moe_bench.data import paths as data_paths
 
     if args.export_command == "megatron":
-        settings = load_settings(list(getattr(args, "set", None) or []))
+        settings = _settings_for_data_command(args)
         dataset = data_paths.dataset_dir(
             data_paths.resolve_data_root(args.data_root), settings.data.name
         )
@@ -429,6 +457,39 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
                 "bench plan does not consume Hydra overrides (--set); pass the "
                 "values as explicit flags (--token-budget, --data-manifest-sha)."
             )
+        # --dataset is a real flag, not an override: it binds the plan to
+        # one built dataset by recording that build's identity hash.
+        # It needs exactly one build; with several, pass --data-manifest-sha.
+        from moe_bench.data import hashing
+
+        data_manifest_sha = args.data_manifest_sha
+        dataset_name = getattr(args, "dataset", None)
+        build_name = None
+        if dataset_name is not None:
+            if data_manifest_sha is not None:
+                raise MoebenchError(
+                    "pass either --dataset or --data-manifest-sha, not both."
+                )
+            plan_settings = load_settings(dataset_overrides(dataset_name))
+            plan_dataset = paths.dataset_dir(
+                paths.resolve_data_root(args.data_root), plan_settings.data.name
+            )
+            builds = pipeline.find_build_dirs(plan_dataset)
+            if not builds:
+                raise MoebenchError(
+                    f"no builds for dataset {dataset_name!r} under "
+                    f"{plan_dataset}; build it first."
+                )
+            if len(builds) > 1:
+                raise MoebenchError(
+                    f"multiple builds for dataset {dataset_name!r}: "
+                    f"{[b.name for b in builds]}; pass --data-manifest-sha "
+                    "explicitly."
+                )
+            build_name = builds[0].name
+            data_manifest_sha = hashing.sha256_file(
+                paths.build_identity_path(builds[0])
+            )
         seeds = tuple(int(item) for item in args.seeds.split(",") if item.strip())
         arms = (
             tuple(item.strip() for item in args.arms.split(",") if item.strip())
@@ -443,7 +504,7 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
             arm_ids=arms,
             capacity_names=capacities,
             token_budget=args.token_budget,
-            data_manifest_sha256=args.data_manifest_sha,
+            data_manifest_sha256=data_manifest_sha,
             gated_arms=tuple(args.gate_arm),
         )
         plan = write_plan(protocol, Path(args.out))
@@ -451,6 +512,11 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
             f"plan written: {plan['cell_count']} cells "
             f"({'complete' if plan['complete'] else 'INCOMPLETE — frozen values missing'})"
         )
+        if dataset_name is not None:
+            print(
+                f"data manifest: dataset {dataset_name}, build {build_name}, "
+                f"sha {data_manifest_sha}"
+            )
         return 0
 
     if args.bench_command == "preflight":
@@ -555,6 +621,29 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
     raise MoebenchError(f"unknown bench command {args.bench_command!r}.")
 
 
+def _settings_for_data_command(args: argparse.Namespace) -> Settings:
+    """Settings for data/export leaves: --dataset groups first, --set last.
+
+    Dataset groups are applied before user --set overrides so an
+    explicit --set pin still wins over the dataset default.
+    """
+    overrides = []
+    dataset = getattr(args, "dataset", None)
+    if dataset is not None:
+        overrides.extend(dataset_overrides(dataset))
+    overrides.extend(list(getattr(args, "set", None) or []))
+    return load_settings(overrides)
+
+
+def _require_hub_dataset(settings: Settings, command: str, repo_id: str) -> None:
+    """Fail closed for Hub leaves on a local dataset (no Hub to talk to)."""
+    if repo_id.startswith("local/"):
+        raise MoebenchError(
+            f"`data {command}` needs a Hub dataset, but the selected dataset "
+            f"is local ({repo_id!r}); for smoke, use `data seed-smoke` instead."
+        )
+
+
 def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "replay":
         return _dispatch_replay(args)
@@ -565,14 +654,63 @@ def _dispatch(args: argparse.Namespace) -> int:
     # SUPPRESS defaults on the leaf parsers mean their values only exist when
     # the user passed the flag after the subcommand; the top-level parser
     # always sets args.data_root, so the merged value is already correct.
-    overrides = list(getattr(args, "set", None) or [])
-    settings = load_settings(overrides)
+    command = args.data_command
+    if command == "seed-smoke":
+        # The leaf implies smoke: it builds the smoke tree even without an
+        # explicit --dataset, and refuses any other --dataset value.
+        from pathlib import Path
+
+        from moe_bench.data.smoke import source as smoke_source
+
+        requested = getattr(args, "dataset", None)
+        if requested is not None and requested != "smoke":
+            raise MoebenchError(
+                f"seed-smoke only builds the smoke dataset, "
+                f"not --dataset {requested!r}."
+            )
+        pages_dir = smoke_source.find_pages_dir(
+            Path(args.pages_dir) if args.pages_dir else None
+        )
+        if args.repin:
+            report = smoke_source.repin_configs(pages_dir)
+            print(
+                "re-pinned smoke data revision: "
+                f"{report['data']['old']} -> {report['data']['new']}"
+            )
+            print(
+                "re-pinned smoke tokenizer revision: "
+                f"{report['tokenizer']['old']} -> {report['tokenizer']['new']}"
+            )
+            print(
+                f"documents: {report['documents']} "
+                "(commit the pages + yaml edits together; no tree built)"
+            )
+            return 0
+        settings = load_settings(
+            dataset_overrides("smoke")
+            + list(getattr(args, "set", None) or [])
+        )
+        dataset = paths.dataset_dir(
+            paths.resolve_data_root(args.data_root), settings.data.name
+        )
+        summary = smoke_source.seed_dataset(
+            settings, dataset, pages_dir, force=args.force
+        )
+        print(f"seeded smoke dataset at {summary['dataset']}")
+        print(
+            f"  documents: {summary['documents']}, words: {summary['words']}, "
+            f"vocab: {summary['vocab_size']}"
+        )
+        print(f"  data revision: {summary['data_revision']}")
+        print(f"  tokenizer revision: {summary['tokenizer_revision']}")
+        return 0
+    settings = _settings_for_data_command(args)
     dataset = paths.dataset_dir(
         paths.resolve_data_root(args.data_root), settings.data.name
     )
-    command = args.data_command
 
     if command == "resolve-source":
+        _require_hub_dataset(settings, command, settings.data.repo_id)
         manifest = source.resolve_source(settings, dataset)
         print(
             f"source identity: {manifest.repo_id}@{manifest.revision} "
@@ -583,6 +721,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         _print_plan(pipeline.plan_shard_supply(settings, dataset, args.token_budget))
         return 0
     if command == "acquire":
+        _require_hub_dataset(settings, command, settings.data.repo_id)
         manifest = acquire.acquire_shards(
             settings,
             dataset,
@@ -595,6 +734,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         )
         return 0
     if command == "acquire-tokenizer":
+        _require_hub_dataset(settings, command, settings.tokenizer.repo_id)
         manifest = tokenizer_mod.acquire_tokenizer(
             settings, dataset, revision_override=args.revision
         )

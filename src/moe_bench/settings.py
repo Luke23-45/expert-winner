@@ -20,6 +20,31 @@ from moe_bench.data.errors import ConfigError
 
 _FULL_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 
+# Dataset selector registry: user-facing name -> (data group, tokenizer group).
+# The groups must exist under moe_bench/config/data/ and config/tokenizer/.
+# Pairing is enforced here: a dataset name always selects its tokenizer
+# group too, so --dataset can never silently pair smoke data with the
+# GPT-2 tokenizer (or vice versa).
+DATASET_GROUPS: dict[str, tuple[str, str]] = {
+    "fineweb": ("fineweb_10bt", "gpt2"),
+    "smoke": ("smoke", "smoke-wordlevel"),
+}
+
+
+def dataset_overrides(name: str) -> list[str]:
+    """Hydra group overrides selecting a dataset and its paired tokenizer.
+
+    Raises ConfigError on unknown names; Hydra itself also fails closed
+    listing the available groups.
+    """
+    try:
+        data_group, tokenizer_group = DATASET_GROUPS[name]
+    except KeyError:
+        raise ConfigError(
+            f"unknown dataset {name!r}; available datasets: {sorted(DATASET_GROUPS)}"
+        ) from None
+    return [f"data={data_group}", f"tokenizer={tokenizer_group}"]
+
 _TOP_LEVEL_SECTIONS = ("protocol", "data", "tokenizer", "build")
 # compose() may include hydra's own node; it is not part of the settings.
 _ALLOWED_TOP_LEVEL = frozenset(_TOP_LEVEL_SECTIONS) | {"hydra"}
