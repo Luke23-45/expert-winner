@@ -1,20 +1,24 @@
-# Smoke tokenizer configuration (smoke datamodule, Phase 1).
+# Smoke tokenizer configuration (smoke datamodule, Phase 2).
 #
-# Offline word-level tokenizer built from the smoke pages themselves.
-# Phase 1 files are vocab.json + tokenizer_config.json; Phase 2 adds a
-# real HuggingFace tokenizer.json and retires the custom encoder
-# (see docs/implementation_plan/smoke_datamodule_plan.md section 5.2).
+# Real HuggingFace fast tokenizer: the three files below are the
+# COMMITTED canonical artifacts under smoke_data/tokenizer/,
+# generated from the pages vocab by `moe-bench data seed-smoke
+# --repin` (which needs the `tokenizers` library). Seeding copies
+# them into the dataset tree and verifies them; it never generates.
+# Phase 1's vocab-hash pin is superseded: the pin is now the
+# tokenizer.json hash (see docs/implementation_plan/
+# smoke_datamodule_plan.md section 5.2).
 name: smoke-wordlevel
 
 repo_id: local/smoke-wordlevel
-# Pinned by seed-smoke --repin (SHA-256 of vocab.json, first 40 hex).
-# Null until the first repin.
-revision: e56af5f2ac5a6545a58666cefec90f2b1da7928b
+# Pinned by seed-smoke --repin (SHA-256 of tokenizer.json, first 40 hex).
+revision: 41bd8f88437ff4e48bad0542961a4cf4b2150e5f
 
-# Tokenizer files written by the smoke tokenizer builder into
-# <dataset>/tokenizer/smoke-wordlevel/. Only used by acquire-tokenizer,
-# which smoke fails closed on (use seed-smoke instead); the build path
-# reads the manifest, not this list.
+# Tokenizer files copied by the smoke tokenizer builder into
+# <dataset>/tokenizer/smoke-wordlevel/ and hashed into the manifest.
+# Only used by acquire-tokenizer, which smoke fails closed on (use
+# seed-smoke instead); the build path reads the manifest, not this list.
 files:
-  - vocab.json
+  - tokenizer.json
   - tokenizer_config.json
+  - vocab.json

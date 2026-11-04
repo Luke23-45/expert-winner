@@ -1,12 +1,15 @@
-"""Tests for the smoke datamodule (Phase 1).
+"""Tests for the smoke datamodule (Phase 2).
 
 Covers the dataset registry, the pages -> documents parsing, the
 pages-tree pin, the source/tokenizer builders, the CLI selector and
-its fail-closed leaves, and a full CLI chain (with the documented
-Phase 1 exception: tokenization goes through the module encoder via
-the stage API, because the CLI `tokenize` leaf loads the pinned
-tokenizer and the Phase 1 smoke tokenizer is not yet a HuggingFace
-tokenizer — that is the Phase 2 gate).
+its fail-closed leaves, and a full CLI chain — including CLI
+`tokenize` with NO injection (the Phase 2 gate: the production
+loader reads the real HuggingFace tokenizer).
+
+The arbitrating test is the stream-equality test: the loaded fast
+tokenizer's stream must equal the Phase 1 reference encoder's
+stream id for id on every smoke document. If it ever stops doing
+so, Phase 2 does not ship.
 
 Fixture pages are generated in tmp dirs; the real-corpus test reads
 the committed smoke_data/pages/ read-only and builds in tmp.
@@ -14,9 +17,11 @@ the committed smoke_data/pages/ read-only and builds in tmp.
 
 from __future__ import annotations
 
+import importlib.metadata
 from pathlib import Path
 
 import pytest
+from transformers import AutoTokenizer
 
 from moe_bench.cli import main
 from moe_bench.data import hashing, jsonlio, paths, pipeline
@@ -47,16 +52,22 @@ def _write_fixture_pages(pages_dir: Path, n_pages: int = 10, paras: int = 4) -> 
         )
 
 
-def _fixture_settings(pages_dir: Path):
-    """Smoke settings pinned to a fixture pages tree (via --set wins)."""
+def _fixture_settings(pages_dir: Path, canonical_dir: Path):
+    """Smoke settings pinned to a fixture pages tree (via --set wins).
+
+    Generates the canonical tokenizer files first (mirroring repin),
+    then pins the tokenizer revision to the tokenizer.json hash.
+    """
     docs = smoke_source.load_pages(pages_dir)
     tree_hash = smoke_source.pages_tree_hash(pages_dir)
-    vocab_hash = smoke_tokenizer.vocab_sha40(smoke_tokenizer.build_vocab(docs))
+    vocab = smoke_tokenizer.build_vocab(docs)
+    file_hashes = smoke_tokenizer.generate_tokenizer_files(vocab, canonical_dir)
+    tok_hash = file_hashes["tokenizer.json"][:40]
     settings = load_settings(
         dataset_overrides("smoke")
-        + [f"data.revision={tree_hash}", f"tokenizer.revision={vocab_hash}"]
+        + [f"data.revision={tree_hash}", f"tokenizer.revision={tok_hash}"]
     )
-    return settings, docs, tree_hash, vocab_hash
+    return settings, docs, tree_hash, tok_hash
 
 
 def test_dataset_registry():
@@ -110,21 +121,53 @@ def test_source_builder_rejects_duplicates_and_short_corpus(tmp_path):
 def test_smoke_tokenizer_builder_and_stream(tmp_path):
     pages_dir = tmp_path / "pages"
     _write_fixture_pages(pages_dir)
-    settings, docs, _tree_hash, _vocab_hash = _fixture_settings(pages_dir)
+    canonical_dir = tmp_path / "tokenizer"
+    settings, docs, _tree_hash, _tok_hash = _fixture_settings(
+        pages_dir, canonical_dir
+    )
     dataset = tmp_path / "smoke"
-    manifest = smoke_tokenizer.build_tokenizer(settings, dataset, docs)
+    manifest = smoke_tokenizer.build_tokenizer(
+        settings, dataset, docs, canonical_dir=canonical_dir
+    )
     assert manifest.vocab_size == len(smoke_tokenizer.build_vocab(docs)) + 2
     assert manifest.eod_token_id == manifest.eos_token_id == 0
-    tokenizer = smoke_tokenizer.SmokeTokenizer(
-        smoke_tokenizer.load_vocab_file(
-            paths.tokenizer_dir(dataset, settings.tokenizer.name) / "vocab.json"
-        )
+    assert manifest.library == "transformers"
+    assert manifest.library_version == importlib.metadata.version("transformers")
+    assert set(manifest.files_sha256) == set(smoke_tokenizer.TOKENIZER_FILES)
+    loaded = AutoTokenizer.from_pretrained(
+        str(paths.tokenizer_dir(dataset, settings.tokenizer.name)),
+        local_files_only=True,
+        use_fast=True,
     )
+    assert loaded.eos_token_id == 0
+    reference = smoke_tokenizer.SmokeTokenizer(smoke_tokenizer.build_vocab(docs))
     for _doc_id, text in docs:
-        ids = tokenizer.encode(text, add_special_tokens=False)
-        assert ids == tokenizer.encode(text, add_special_tokens=False)
-        assert smoke_tokenizer.UNK_TOKEN_ID not in ids
-    assert tokenizer.encode("xyzzy") == [smoke_tokenizer.UNK_TOKEN_ID]
+        assert loaded.encode(text, add_special_tokens=False) == reference.encode(
+            text, add_special_tokens=False
+        )
+    assert loaded.encode("xyzzy", add_special_tokens=False) == [
+        smoke_tokenizer.UNK_TOKEN_ID
+    ]
+
+
+def test_tokenizer_json_stream_equals_phase1_on_real_pages(tmp_path):
+    """Arbitrating test: HF stream == reference stream, id for id."""
+    pages_dir = smoke_source.find_pages_dir()
+    docs = smoke_source.load_pages(pages_dir)
+    assert len(docs) == 48
+    vocab = smoke_tokenizer.build_vocab(docs)
+    canonical_dir = tmp_path / "tokenizer"
+    smoke_tokenizer.generate_tokenizer_files(vocab, canonical_dir)
+    loaded = AutoTokenizer.from_pretrained(
+        str(canonical_dir), local_files_only=True, use_fast=True
+    )
+    assert loaded.eos_token_id == 0
+    assert len(loaded) == 850
+    reference = smoke_tokenizer.SmokeTokenizer(vocab)
+    for doc_id, text in docs:
+        assert loaded.encode(text, add_special_tokens=False) == reference.encode(
+            text, add_special_tokens=False
+        ), f"stream mismatch on {doc_id}"
 
 
 def test_repin_helper_rewrites_one_line(tmp_path):
@@ -138,12 +181,15 @@ def test_repin_helper_rewrites_one_line(tmp_path):
 def test_cli_seed_stages_export_and_bench_plan(tmp_path):
     pages_dir = tmp_path / "pages"
     _write_fixture_pages(pages_dir)
-    _settings, _docs, tree_hash, vocab_hash = _fixture_settings(pages_dir)
+    canonical_dir = tmp_path / "tokenizer"
+    _settings, _docs, tree_hash, tok_hash = _fixture_settings(
+        pages_dir, canonical_dir
+    )
     set_flags = [
         "--set",
         f"data.revision={tree_hash}",
         "--set",
-        f"tokenizer.revision={vocab_hash}",
+        f"tokenizer.revision={tok_hash}",
     ]
     root = tmp_path / "data"
     assert (
@@ -158,20 +204,16 @@ def test_cli_seed_stages_export_and_bench_plan(tmp_path):
     )
     settings = load_settings(
         dataset_overrides("smoke")
-        + [f"data.revision={tree_hash}", f"tokenizer.revision={vocab_hash}"]
+        + [f"data.revision={tree_hash}", f"tokenizer.revision={tok_hash}"]
     )
     dataset = paths.dataset_dir(root, settings.data.name)
     assert main(["data", "build-documents", "--dataset", "smoke",
                  "--data-root", str(root), *set_flags]) == 0
     assert main(["data", "assign-splits", "--dataset", "smoke",
                  "--data-root", str(root), *set_flags]) == 0
-    # Phase 1 exception: tokenize via the module encoder (CLI tokenize
-    # needs the Phase 2 HuggingFace tokenizer).
-    docs = smoke_source.load_pages(pages_dir)
-    pipeline.stage_tokenize(
-        settings, dataset,
-        tokenizer=smoke_tokenizer.SmokeTokenizer(smoke_tokenizer.build_vocab(docs)),
-    )
+    # Phase 2: CLI tokenize works with no injection (production loader).
+    assert main(["data", "tokenize", "--dataset", "smoke",
+                 "--data-root", str(root), *set_flags]) == 0
     assert main(["data", "build-order", "--dataset", "smoke",
                  "--data-root", str(root), "--seed", "17", *set_flags]) == 0
     assert main(["data", "pack", "--dataset", "smoke",
@@ -214,6 +256,15 @@ def test_cli_fail_closed_leaves(tmp_path):
     with pytest.raises(SystemExit):
         main(["data", "build-documents", "--dataset", "bogus",
               "--data-root", str(root)])
+    # Fixture pages with no canonical tokenizer files: seed fails
+    # closed at the tokenizer step (data revision pinned so the
+    # source step passes).
+    pages_dir = tmp_path / "pages"
+    _write_fixture_pages(pages_dir)
+    tree_hash = smoke_source.pages_tree_hash(pages_dir)
+    assert main(["data", "seed-smoke", "--dataset", "smoke",
+                 "--data-root", str(root), "--pages-dir", str(pages_dir),
+                 "--set", f"data.revision={tree_hash}"]) == 1
 
 
 def test_real_smoke_pages_build_and_splits(tmp_path):
@@ -225,12 +276,14 @@ def test_real_smoke_pages_build_and_splits(tmp_path):
     root = tmp_path / "data"
     dataset = paths.dataset_dir(root, settings.data.name)
     smoke_source.seed_dataset(settings, dataset, pages_dir)
+    manifest = jsonlio.read_json(paths.tokenizer_manifest_path(dataset, "smoke-wordlevel"))
+    assert manifest["library"] == "transformers"
+    assert manifest["library_version"] == importlib.metadata.version("transformers")
+    assert manifest["revision"] == settings.tokenizer.revision
     pipeline.stage_build_documents(settings, dataset)
     pipeline.stage_assign_splits(settings, dataset)
-    pipeline.stage_tokenize(
-        settings, dataset,
-        tokenizer=smoke_tokenizer.SmokeTokenizer(smoke_tokenizer.build_vocab(docs)),
-    )
+    # Phase 2: production loader, no injection.
+    pipeline.stage_tokenize(settings, dataset)
     pipeline.stage_build_order(settings, dataset, 17)
     pipeline.stage_pack(settings, dataset, 17)
     build = pipeline.ensure_build_dir(settings, dataset)

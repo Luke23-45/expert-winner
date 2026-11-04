@@ -1,0 +1,5 @@
+{
+  "eos_token": "<eod>",
+  "tokenizer_class": "PreTrainedTokenizerFast",
+  "unk_token": "<unk>"
+}

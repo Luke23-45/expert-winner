@@ -111,8 +111,9 @@ def build_parser() -> argparse.ArgumentParser:
     seed_smoke.add_argument(
         "--repin",
         action="store_true",
-        help="re-pin the smoke revisions in the config groups from the current "
-        "pages (no build; commit the pages + yaml edits together)",
+        help="re-pin the smoke revisions and regenerate the canonical "
+        "tokenizer files from the current pages (no build; commit the "
+        "pages + tokenizer files + yaml edits together)",
     )
     seed_smoke.add_argument(
         "--force",
@@ -681,9 +682,13 @@ def _dispatch(args: argparse.Namespace) -> int:
                 "re-pinned smoke tokenizer revision: "
                 f"{report['tokenizer']['old']} -> {report['tokenizer']['new']}"
             )
+            print("regenerated canonical tokenizer files:")
+            for path in report["tokenizer_files"]:
+                print(f"  {path}")
             print(
                 f"documents: {report['documents']} "
-                "(commit the pages + yaml edits together; no tree built)"
+                "(commit the pages + tokenizer files + yaml edits together; "
+                "no tree built)"
             )
             return 0
         settings = load_settings(

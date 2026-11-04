@@ -288,12 +288,17 @@ def seed_dataset(
     """Build the full smoke dataset tree: source + tokenizer.
 
     The source build runs first (it owns the dataset-exists/force
-    decision); the tokenizer build then writes into the same tree.
-    Returns a summary dict.
+    decision); the tokenizer build then copies the committed
+    canonical files (``smoke_data/tokenizer/``) into the same tree
+    and verifies them. Returns a summary dict.
     """
     documents = build_source(settings, dataset, pages_dir, force=force)
     manifest = smoke_tokenizer.build_tokenizer(
-        settings, dataset, documents, force=force
+        settings,
+        dataset,
+        documents,
+        force=force,
+        canonical_dir=smoke_tokenizer.canonical_tokenizer_dir(pages_dir),
     )
     vocab = smoke_tokenizer.build_vocab(documents)
     return {
@@ -328,17 +333,22 @@ def _repin_config_file(path: Path, new_revision: str) -> tuple[str, str]:
 def repin_configs(pages_dir: Path) -> dict:
     """Re-pin the smoke revisions from the current pages (no build).
 
-    Computes the pages-tree hash and the vocab hash, rewrites the two
-    `revision:` lines in the config groups, and returns old/new
-    values. This is a reviewed change: the caller commits the pages
-    and the yaml edits together. It never touches a dataset tree.
+    Regenerates the committed canonical tokenizer files from the
+    pages vocab (this is the step that needs the ``tokenizers``
+    library), computes the pages-tree hash and the tokenizer.json
+    hash, rewrites the two `revision:` lines in the config groups,
+    and returns old/new values plus the files written. This is a
+    reviewed change: the caller commits the pages, the canonical
+    tokenizer files, and the yaml edits together. It never touches
+    a dataset tree.
     """
     documents = load_pages(pages_dir)
     _assert_documents(documents)
+    vocab = smoke_tokenizer.build_vocab(documents)
+    canonical_dir = smoke_tokenizer.canonical_tokenizer_dir(pages_dir)
+    file_hashes = smoke_tokenizer.generate_tokenizer_files(vocab, canonical_dir)
     data_revision = pages_tree_hash(pages_dir)
-    tokenizer_revision = smoke_tokenizer.vocab_sha40(
-        smoke_tokenizer.build_vocab(documents)
-    )
+    tokenizer_revision = file_hashes["tokenizer.json"][:40]
     config_dir = package_config_dir()
     data_old, data_new = _repin_config_file(
         config_dir / _DATA_CONFIG_REL, data_revision
@@ -350,6 +360,7 @@ def repin_configs(pages_dir: Path) -> dict:
         "data": {"old": data_old, "new": data_new},
         "tokenizer": {"old": tok_old, "new": tok_new},
         "documents": len(documents),
+        "tokenizer_files": sorted(canonical_dir.as_posix() + "/" + name for name in file_hashes),
     }
 
 

@@ -21,6 +21,8 @@ dependencies = [
 dev = [
     "pytest>=8",
     "ruff",
+    # Repin + smoke tests generate the canonical tokenizer.json.
+    "tokenizers",
 ]
 
 [project.scripts]
