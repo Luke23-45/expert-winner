@@ -128,14 +128,24 @@ class LaunchConfig:
                 f"megatron training script {script} not found; pass "
                 "--megatron-script explicitly."
             )
-        for name, path in (
+        # Prefixes are Megatron MMap prefixes: the artifacts are
+        # <prefix>.bin / <prefix>.idx, never a file at the bare prefix
+        # (the exporter writes no such file). Requiring the bare prefix
+        # to exist made bench launch unusable with real exports.
+        for name, prefix in (
             ("data-train", self.data_train_prefix),
             ("data-valid", self.data_valid_prefix),
             ("data-test", self.data_test_prefix),
-            ("tokenizer", self.tokenizer_dir),
         ):
-            if not Path(path).exists():
-                raise BenchError(f"{name} path {path} does not exist.")
+            for suffix in (".bin", ".idx"):
+                artifact = Path(str(prefix) + suffix)
+                if not artifact.is_file():
+                    raise BenchError(
+                        f"{name} artifact {artifact} does not exist; pass "
+                        "the export prefix (its .bin/.idx files must exist)."
+                    )
+        if not Path(self.tokenizer_dir).exists():
+            raise BenchError(f"tokenizer path {self.tokenizer_dir} does not exist.")
         if not (self.sitecustomize_dir / "sitecustomize.py").is_file():
             raise BenchError(
                 f"sitecustomize bootstrap not found at {self.sitecustomize_dir}; "

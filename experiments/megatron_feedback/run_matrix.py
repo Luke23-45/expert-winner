@@ -41,6 +41,16 @@ def parse_args() -> argparse.Namespace:
                         help="Workers per node. If omitted, auto-detected from visible GPUs.")
     parser.add_argument("--profile", choices=("smoke", "paper"), default="smoke")
     parser.add_argument("--data-mode", choices=("mock", "real"), default="mock")
+    parser.add_argument("--dataset", choices=("fineweb", "smoke"), default=None,
+                        help="Dataset selection for real-mode runs: fills Megatron "
+                        "data/tokenizer arguments from the conventional layout "
+                        "(smoke only; fineweb fills nothing). Requires "
+                        "--data-mode real; explicit --megatron-arg values win "
+                        "over filled defaults.")
+    parser.add_argument("--data-root", type=Path, default=None,
+                        help="Data root for --dataset filling (default: ./data, "
+                        "resolved to an absolute path so the torchrun working "
+                        "directory cannot redirect it).")
     parser.add_argument("--data-fingerprint", default=None,
                         help="Precomputed dataset/tokenizer manifest digest for the paper profile.")
     parser.add_argument("--steps", type=int, default=None,
@@ -287,10 +297,127 @@ def run_command(cell: dict, args: argparse.Namespace, out: Path) -> list[str]:
     return command
 
 
+# Conventional smoke layout (see docs/smoke-bench-howto.md): exports written
+# by `moe-bench export megatron` with the section 6.1 prefix names, and
+# the smoke tokenizer directory built by `moe-bench data seed-smoke`.
+# The split fractions match smoke.yaml (80/10/10); Megatron requires
+# them to sum to 100.
+SMOKE_SPLIT = "80,10,10"
+
+
+def smoke_dataset_files(data_root: Path) -> dict[str, object]:
+    """Conventional smoke file locations under a data root."""
+    exports = data_root / "exports"
+    tokenizer_dir = data_root / "smoke" / "tokenizer" / "smoke-wordlevel"
+    return {
+        "data_train": exports / "smoke_train",
+        "data_valid": exports / "smoke_validation",
+        "data_test": exports / "smoke_test",
+        "tokenizer_dir": tokenizer_dir,
+        "tokenizer_manifest": tokenizer_dir / "tokenizer_manifest.json",
+        "export_manifests": [
+            exports / f"smoke_{split}.export_manifest.json"
+            for split in ("train", "validation", "test")
+        ],
+    }
+
+
+def compute_dataset_fingerprint(manifest_files: list[Path]) -> str:
+    """SHA-256 over sorted manifest files (name + NUL + bytes + NUL each).
+
+    The fingerprint is provenance recorded in the run manifest, not a
+    verification: it names the exact export/tokenizer manifests the
+    run trained on, so a later reader can tell whether the inputs
+    moved. Full 64-hex (this is a manifest digest, not a 40-hex
+    revision pin).
+    """
+    digest = hashlib.sha256()
+    for path in sorted(manifest_files, key=lambda p: p.name):
+        digest.update(path.name.encode("utf-8"))
+        digest.update(b"\x00")
+        digest.update(path.read_bytes())
+        digest.update(b"\x00")
+    return digest.hexdigest()
+
+
+def resolve_dataset_megatron_args(
+    dataset: str | None, data_root: Path, megatron_arg: list[str]
+) -> tuple[list[str], str | None]:
+    """Fill Megatron data/tokenizer arguments from a dataset selection.
+
+    Returns (merged megatron_arg, fingerprint-or-None). Only smoke
+    fills: fineweb (and no selection) return the explicit args
+    unchanged, because fineweb exports have no conventional location.
+    Filling is per-flag: an explicitly passed flag keeps the user's
+    value and only the remaining defaults are filled. Missing
+    conventional files fail closed here, before any paid time is
+    spent, naming the expected path.
+    """
+    if dataset != "smoke":
+        return list(megatron_arg), None
+    files = smoke_dataset_files(data_root)
+    required: list[Path] = []
+    for prefix in (files["data_train"], files["data_valid"], files["data_test"]):
+        required.append(Path(str(prefix) + ".bin"))
+        required.append(Path(str(prefix) + ".idx"))
+    required.extend(files["export_manifests"])
+    required.append(files["tokenizer_dir"] / "tokenizer.json")
+    required.append(files["tokenizer_manifest"])
+    missing = [path for path in required if not path.is_file()]
+    if missing:
+        raise SystemExit(
+            "Smoke dataset files missing under "
+            f"{data_root}: {', '.join(str(p) for p in missing)}. "
+            "Build the smoke exports first (docs/smoke-bench-howto.md)."
+        )
+    defaults = [
+        ("--data-path", str(files["data_train"])),
+        ("--valid-data-path", str(files["data_valid"])),
+        ("--test-data-path", str(files["data_test"])),
+        ("--split", SMOKE_SPLIT),
+        ("--tokenizer-type", "HuggingFaceTokenizer"),
+        ("--tokenizer-model", str(files["tokenizer_dir"])),
+    ]
+    explicit = set(megatron_arg)
+    filled: list[str] = []
+    for flag, value in defaults:
+        if flag not in explicit:
+            filled += [flag, value]
+    fingerprint = compute_dataset_fingerprint(
+        [*files["export_manifests"], files["tokenizer_manifest"]]
+    )
+    return filled + list(megatron_arg), fingerprint
+
+
 def main() -> int:
     args = parse_args()
     if args.steps is not None and args.steps <= 0:
         raise SystemExit("--steps must be positive")
+    if args.profile == "paper" and args.dataset == "smoke":
+        raise SystemExit(
+            "The paper profile must not run on smoke data: smoke exports are "
+            "a wiring check, not paper evidence. Run the paper profile on "
+            "the full FineWeb dataset instead."
+        )
+    if args.dataset == "smoke" and args.data_mode != "real":
+        raise SystemExit(
+            "--dataset smoke requires --data-mode real; mock mode uses no "
+            "dataset (it generates synthetic data)."
+        )
+    if args.dataset == "smoke":
+        # Resolve now, against this process's working directory, so the
+        # torchrun child (whose cwd is the Megatron root) cannot
+        # redirect relative data paths.
+        data_root = (
+            Path(args.data_root).resolve()
+            if args.data_root is not None
+            else Path("data").resolve()
+        )
+        args.megatron_arg, fingerprint = resolve_dataset_megatron_args(
+            args.dataset, data_root, args.megatron_arg
+        )
+        if args.data_fingerprint is None:
+            args.data_fingerprint = fingerprint
     if args.profile == "paper" and args.steps is None:
         raise SystemExit("Set --steps explicitly for the paper profile before launch.")
     if args.profile == "paper" and args.data_mode != "real":

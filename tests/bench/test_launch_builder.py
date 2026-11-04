@@ -50,7 +50,10 @@ def env_paths(tmp_path_factory):
     megatron_root.mkdir()
     (megatron_root / "pretrain_gpt.py").write_text("# entry\n", encoding="utf-8")
     for name in ("train", "valid", "test"):
-        (root / f"data_{name}").write_text("prefix\n", encoding="utf-8")
+        # Real export layout: the prefix itself is not a file; the
+        # artifacts are <prefix>.bin / <prefix>.idx.
+        (root / f"data_{name}.bin").write_text("bin\n", encoding="utf-8")
+        (root / f"data_{name}.idx").write_text("idx\n", encoding="utf-8")
     tokenizer_dir = root / "tokenizer"
     tokenizer_dir.mkdir()
     sitecustomize_dir = root / "sitecustomize"
@@ -225,3 +228,17 @@ def test_bind_run_environment_points_telemetry_into_the_run_dir(env_paths, tmp_p
     assert env["MOE_BENCH_TELEMETRY_DIR"] == str(run_dir / "telemetry")
     assert env["MOE_BENCH_RUN_ID"] == command["cell_id"]
     assert env["MEGATRON_ROOT"] == str(env_paths["megatron_root"])
+
+
+def test_validate_requires_bin_and_idx_beside_the_prefix(env_paths, tmp_path):
+    # Regression: validation used to require a file AT the bare prefix,
+    # which the exporter never writes, so bench launch could never use
+    # a real export prefix. The fixture prefixes have .bin/.idx.
+    _config(env_paths).validate()
+    missing = tmp_path / "nope"
+    with pytest.raises(BenchError, match="nope.bin"):
+        _config(env_paths, data_train_prefix=missing).validate()
+    partial = tmp_path / "partial"
+    (tmp_path / "partial.bin").write_text("bin\n", encoding="utf-8")
+    with pytest.raises(BenchError, match="partial.idx"):
+        _config(env_paths, data_train_prefix=partial).validate()

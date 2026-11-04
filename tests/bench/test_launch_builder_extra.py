@@ -29,7 +29,10 @@ def env_paths(tmp_path_factory):
     megatron_root.mkdir()
     (megatron_root / "pretrain_gpt.py").write_text("# entry\n", encoding="utf-8")
     for name in ("train", "valid", "test"):
-        (root / f"data_{name}").write_text("prefix\n", encoding="utf-8")
+        # Real export layout: the prefix itself is not a file; the
+        # artifacts are <prefix>.bin / <prefix>.idx.
+        (root / f"data_{name}.bin").write_text("bin\n", encoding="utf-8")
+        (root / f"data_{name}.idx").write_text("idx\n", encoding="utf-8")
     tokenizer_dir = root / "tokenizer"
     tokenizer_dir.mkdir()
     sitecustomize_dir = root / "sitecustomize"
@@ -112,7 +115,7 @@ def test_validate_rejects_missing_script(env_paths, tmp_path):
 
 
 def test_validate_rejects_missing_data_prefix(env_paths, tmp_path):
-    with pytest.raises(BenchError, match="data-train path"):
+    with pytest.raises(BenchError, match="data-train artifact"):
         _config(env_paths, data_train_prefix=tmp_path / "nope").validate()
 
 

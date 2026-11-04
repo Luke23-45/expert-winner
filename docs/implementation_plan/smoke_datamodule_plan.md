@@ -477,8 +477,8 @@ fills in real-mode arguments from convention + the bench outputs:
   never enter a paper-profile run manifest — enforced in
   `run_matrix.main` next to the existing paper guards).
 - Model dims stay the smoke profile's (2 layers, hidden 128,
-  seq 128 — consistent with `smoke.yaml`'s 128). Paper dims with a
-  390-word vocab are not offered.
+  seq 128 — consistent with `smoke.yaml`'s 128). Paper dims with
+  the 850-word smoke vocab are not offered.
 
 ## 7. Testing plan (no new product behavior without a test)
 
@@ -549,6 +549,18 @@ how-to docs, smoke bench matrix (no stress cell) through
 Gate: reviewable smoke-cell argv shows smoke prefixes +
 tokenizer dir; preflight passes; no paper-profile smoke run
 possible.
+
+Phase 3 as built (2026-11-04): `bench plan --dataset` sha binding
+had already landed in Phase 1; bench launch already passed the
+tokenizer correctly (verified, no change). The code change is
+`run_matrix --dataset` filling + fingerprint + refusals (see
+`docs/smoke-bench-howto.md`). The gate additionally found and
+fixed a real pre-existing product bug: `LaunchConfig.validate`
+required a file AT the bare export prefix, which the exporter
+never writes, so bench launch could never use a real export
+prefix — it now requires `<prefix>.bin`/`<prefix>.idx` beside the
+prefix, and the builder fixture now mirrors the real export
+layout.
 
 **Phase 4 — Migration (retire the prototype).**
 Delete `scripts/smoke_*.py`, `scripts/smoke_text.md`,
