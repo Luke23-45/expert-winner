@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "experiments" / "megatron_feedback"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments" / "megatron_feedback"))
 
 from run_matrix import run_command
 
@@ -32,8 +32,13 @@ def _args(tmp_path, *, profile="smoke", nproc=1, data_mode="mock",
 
 def _cell(*, seed=17, steps=20, capacity_factor="disabled", feedback="requested",
           scope="global"):
+    # run_command reads seed/steps/capacity_factor/feedback/scope plus
+    # router_score_function, which cells() fills from design.model
+    # (protocol.yaml: sigmoid). Other model numbers are hardcoded in
+    # run_command itself (experts 8, topk 2).
     return {"seed": seed, "steps": steps, "capacity_factor": capacity_factor,
-            "feedback": feedback, "scope": scope}
+            "feedback": feedback, "scope": scope,
+            "router_score_function": "sigmoid"}
 
 
 def _flag_value(argv, flag):

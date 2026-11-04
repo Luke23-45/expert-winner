@@ -22,6 +22,7 @@ def test_verify_allow_incomplete_on_empty_root_passes(tmp_path):
 
 def test_verify_on_completed_fixture_passes(settings, tmp_path):
     from moe_bench.data import pipeline
+    from tests.conftest import FAKE_COMMIT, FAKE_TOKENIZER_COMMIT
 
     dataset = build_fake_dataset(
         tmp_path,
@@ -40,8 +41,18 @@ def test_verify_on_completed_fixture_passes(settings, tmp_path):
     pipeline.stage_tokenize(settings, dataset, tokenizer=FakeTokenizer())
     pipeline.stage_build_order(settings, dataset, 17)
     pipeline.stage_pack(settings, dataset, 17)
+    # Verify must run with the SAME settings the fixture was built with:
+    # the build identity binds sequence_length (and revisions), so CLI
+    # defaults would compute a different build_id and rightly fail.
     exit_code = main(
-        ["data", "verify", "--allow-incomplete", "--data-root", str(tmp_path)]
+        [
+            "data", "verify", "--allow-incomplete", "--data-root", str(tmp_path),
+            "--set", f"data.revision={FAKE_COMMIT}",
+            "--set", f"tokenizer.revision={FAKE_TOKENIZER_COMMIT}",
+            "--set", "data.sequence_length=8",
+            "--set", "build.flush_documents=2",
+            "--set", "build.flush_rows=4",
+        ]
     )
     assert exit_code == 0
 

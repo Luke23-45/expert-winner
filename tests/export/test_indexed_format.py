@@ -91,13 +91,20 @@ def test_read_index_rejects_pointer_drift(tmp_path):
 
 def test_write_index_rejects_unanchored_documents(tmp_path):
     lengths = np.asarray([3, 4], dtype=np.int64)
-    with pytest.raises(ExportError, match="anchor"):
+    # The write-time message for a first index != 0 names the start/end
+    # rule ("must start at 0..."); the word "anchor" appears only in the
+    # read-time check (read_index), not in write_index.
+    with pytest.raises(ExportError, match="must start at 0"):
         write_index(
             tmp_path / "x.idx", lengths, dtype_code=4, document_indices=np.array([1, 2, 3])
         )
     with pytest.raises(ExportError, match="monotone"):
+        # Genuine decrease with valid endpoints (starts 0, ends at the
+        # sequence count 3): the old [0,2,1] also violated the range rule
+        # (last != count), so the range check fired first.
         write_index(
-            tmp_path / "y.idx", lengths, dtype_code=4, document_indices=np.array([0, 2, 1])
+            tmp_path / "y.idx", np.asarray([3, 4, 5], dtype=np.int64),
+            dtype_code=4, document_indices=np.array([0, 2, 1, 3]),
         )
 
 

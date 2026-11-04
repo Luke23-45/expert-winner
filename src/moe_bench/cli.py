@@ -192,7 +192,7 @@ def build_parser() -> argparse.ArgumentParser:
     bench_plan.add_argument("--out", required=True, help="plan.json path (immutable once written)")
     bench_plan.add_argument("--seeds", default="17,18,19,20,21", help="comma-separated seeds")
     bench_plan.add_argument(
-        "--arms", default=None, help="comma-separated arm ids (default: the full candidate lineup)"
+        "--arms", default=None, help="comma-separated arm ids (default: the ungated arms)"
     )
     bench_plan.add_argument(
         "--capacities", default="disabled,slack_125,nominal_100,stress_075"
@@ -236,7 +236,8 @@ def build_parser() -> argparse.ArgumentParser:
     bench_launch.add_argument("--out-root", required=True)
     bench_launch.add_argument("--timeout-s", type=float, default=None)
     bench_launch.add_argument(
-        "command", nargs=argparse.REMAINDER, help="the exact argv, after a '--' separator"
+        "launch_command", nargs=argparse.REMAINDER,
+        help="the exact argv, after a '--' separator",
     )
 
     bench_analyze = bench_sub.add_parser(
@@ -475,7 +476,7 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
             raise MoebenchError(
                 f"cell {args.cell_id!r} is not in the plan; review plan.json for cell ids."
             )
-        command = list(args.command)
+        command = list(args.launch_command)
         if command and command[0] == "--":
             command = command[1:]
         run_dir = prepare_run_dir(Path(args.out_root), args.cell_id, plan)

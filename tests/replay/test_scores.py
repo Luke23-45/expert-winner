@@ -14,7 +14,9 @@ from moe_bench.replay.scores import (
 
 
 def test_write_and_iterate_blocks(tmp_path):
-    scores_dir = write_scores_block(
+    # write_scores_block returns the manifest, not the directory; the
+    # scores directory is the tmp_path passed as its first argument.
+    write_scores_block(
         tmp_path,
         "block_00.npz",
         np.random.default_rng(1).normal(size=(5, 10, 8)),
@@ -23,16 +25,16 @@ def test_write_and_iterate_blocks(tmp_path):
         top_k=2,
         protocol_name="p",
     )
-    manifest = load_scores_manifest(scores_dir)
+    manifest = load_scores_manifest(tmp_path)
     assert manifest.total_steps == 5
-    batches = list(iter_score_batches(scores_dir))
+    batches = list(iter_score_batches(tmp_path))
     assert [step for step, _ in batches] == list(range(5))
     assert batches[0][1].shape == (10, 8)
 
 
 def test_second_block_appends_and_steps_continue(tmp_path):
     rng = np.random.default_rng(2)
-    scores_dir = write_scores_block(
+    write_scores_block(
         tmp_path,
         "a.npz",
         rng.normal(size=(4, 6, 8)),
@@ -42,7 +44,7 @@ def test_second_block_appends_and_steps_continue(tmp_path):
         protocol_name="p",
     )
     write_scores_block(
-        scores_dir,
+        tmp_path,
         "b.npz",
         rng.normal(size=(3, 6, 8)),
         source_id="s",
@@ -50,12 +52,12 @@ def test_second_block_appends_and_steps_continue(tmp_path):
         top_k=2,
         protocol_name="p",
     )
-    batches = list(iter_score_batches(scores_dir))
+    batches = list(iter_score_batches(tmp_path))
     assert [step for step, _ in batches] == list(range(7))
 
 
 def test_blocks_are_immutable(tmp_path):
-    scores_dir = write_scores_block(
+    write_scores_block(
         tmp_path,
         "a.npz",
         np.zeros((2, 4, 8)),
@@ -66,7 +68,7 @@ def test_blocks_are_immutable(tmp_path):
     )
     with pytest.raises(ReplayError, match="immutable"):
         write_scores_block(
-            scores_dir,
+            tmp_path,
             "a.npz",
             np.zeros((2, 4, 8)),
             source_id="s",
@@ -77,7 +79,7 @@ def test_blocks_are_immutable(tmp_path):
 
 
 def test_tampered_block_fails_closed(tmp_path):
-    scores_dir = write_scores_block(
+    write_scores_block(
         tmp_path,
         "a.npz",
         np.ones((2, 4, 8)),
@@ -86,11 +88,11 @@ def test_tampered_block_fails_closed(tmp_path):
         top_k=2,
         protocol_name="p",
     )
-    block = scores_dir / "blocks" / "a.npz"
+    block = tmp_path / "blocks" / "a.npz"
     payload = block.read_bytes()
     block.write_bytes(payload[:-1] + bytes([payload[-1] ^ 0xFF]))
     with pytest.raises(ReplayError, match="hash changed"):
-        list(iter_score_batches(scores_dir))
+        list(iter_score_batches(tmp_path))
 
 
 def test_bad_block_name_rejected(tmp_path):

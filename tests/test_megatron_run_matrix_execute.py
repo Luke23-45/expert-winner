@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "experiments" / "megatron_feedback"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments" / "megatron_feedback"))
 
 import run_matrix
 
@@ -53,10 +53,27 @@ def _setup_megatron(tmp_path):
 
 def _run_main(monkeypatch, argv, *, torch_stub=None):
     monkeypatch.setattr(run_matrix, "git_value", _fake_git_value)
+    # Checkout-preparation steps that require the real pinned Megatron tree
+    # (patch application against pinned mlp.py, C++ helper compilation)
+    # cannot run against a fake root offline — same residual-risk class as
+    # the SHA guard. They are stubbed at the helper boundary, but the stub
+    # records that main() invoked them, so a silent skip would fail the
+    # happy-path test instead of passing unnoticed.
+    calls = {"patch": 0, "dataset_helper": 0}
+
+    def _fake_patch(root):
+        calls["patch"] += 1
+        return "0" * 64
+
+    def _fake_dataset_helper(root):
+        calls["dataset_helper"] += 1
+
+    monkeypatch.setattr(run_matrix, "ensure_megatron_compat_patch", _fake_patch)
+    monkeypatch.setattr(run_matrix, "preflight_dataset_helper", _fake_dataset_helper)
     if torch_stub is not None:
         monkeypatch.setitem(sys.modules, "torch", torch_stub)
     monkeypatch.setattr(sys, "argv", argv)
-    return run_matrix.main()
+    return run_matrix.main(), calls
 
 
 def _completed_process():
@@ -75,7 +92,7 @@ def test_execute_creates_four_completed_smoke_runs(tmp_path, monkeypatch):
         return _completed_process()
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    rc = _run_main(
+    rc, prep_calls = _run_main(
         monkeypatch,
         ["run_matrix.py", "--megatron-root", str(megatron),
          "--output-root", str(out_root), "--profile", "smoke",
@@ -83,10 +100,17 @@ def test_execute_creates_four_completed_smoke_runs(tmp_path, monkeypatch):
         torch_stub=_torch_stub(available=True, count=1),
     )
     assert rc == 0
+    # main() must still perform its checkout-preparation steps (stubbed
+    # here only because the pinned tree is unmanufacturable offline).
+    assert prep_calls["patch"] == 1
+    assert prep_calls["dataset_helper"] == 1
     # Smoke profile: 1 seed x 4 cells.
     run_dirs = sorted(d for d in out_root.iterdir() if d.is_dir())
     assert len(run_dirs) == 4
-    assert len(calls) == 4
+    # fake_run also records runtime_metadata's probes (uname, nvidia-smi),
+    # so count only the torchrun training commands, not every subprocess.
+    train_calls = [c for c in calls if "torch.distributed.run" in c]
+    assert len(train_calls) == 4
     for run_dir in run_dirs:
         manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["status"] == "completed"

@@ -42,8 +42,13 @@ def _write_run(root: Path, name: str, *, seed=17, capacity_factor="disabled",
                 handle.write(json.dumps(row) + "\n")
     log_lines = []
     if validation_loss is not None:
+        # The "on validation set" marker is what makes parse_training_log
+        # report split == "validation" (EVALUATION_RE); without it the row
+        # parses as split "unspecified" and main() reports no explicit
+        # validation-set loss.
         log_lines.append(
-            f"validation loss at iteration 20: lm loss value: {validation_loss}"
+            f"validation loss at iteration 20 on validation set: "
+            f"lm loss value: {validation_loss}"
         )
     (run / "stdout.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
     return run
@@ -130,18 +135,20 @@ def test_parse_training_log_extracts_validation_and_training():
         "iteration 10 / 20 | elapsed time per iteration (ms): 123.5 | lm loss: 3.25\n"
         "validation loss at iteration 10: lm loss value: 2.75\n"
         "iteration 20 / 20 | elapsed time per iteration (ms): 120.0 | lm loss: 3.10\n"
-        "validation loss at iteration 20: lm loss value: 2.50\n"
+        "validation loss at iteration 20 on validation set: lm loss value: 2.50\n"
     )
     with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False) as handle:
         handle.write(log)
         path = Path(handle.name)
     try:
-        validation, training = parse_training_log(path)
+        evaluations, training = parse_training_log(path)
     finally:
         path.unlink()
-    assert validation == [
-        {"iteration": 10, "validation_nll": 2.75},
-        {"iteration": 20, "validation_nll": 2.5},
+    # Rows carry (iteration, split, nll); split is "validation" only when
+    # the line names the set ("on validation set"), else "unspecified".
+    assert evaluations == [
+        {"iteration": 10, "split": "unspecified", "nll": 2.75},
+        {"iteration": 20, "split": "validation", "nll": 2.5},
     ]
     assert training[0]["iteration"] == 10
     assert training[0]["step_time_ms"] == pytest.approx(123.5)
