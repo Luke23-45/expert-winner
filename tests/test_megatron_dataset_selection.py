@@ -100,7 +100,7 @@ def test_smoke_filling(tmp_path):
     exports = root / "exports"
     tokenizer_dir = root / "smoke" / "tokenizer" / "smoke-wordlevel"
     assert merged == [
-        "--data-path", str(exports / "smoke_train"),
+        "--train-data-path", str(exports / "smoke_train"),
         "--valid-data-path", str(exports / "smoke_validation"),
         "--test-data-path", str(exports / "smoke_test"),
         "--split", "80,10,10",
@@ -121,6 +121,22 @@ def test_explicit_megatron_args_win(tmp_path):
     assert "90,5,5" in merged
     assert "80,10,10" not in merged
     assert "--tokenizer-model" in merged
+    # An explicit --data-path is the blended source: Megatron forbids
+    # split paths beside it, so none of the three path fills apply.
+    assert "--train-data-path" not in merged
+    assert "--valid-data-path" not in merged
+    assert "--test-data-path" not in merged
+
+
+def test_explicit_train_data_path_keeps_split_fills(tmp_path):
+    root = _setup_smoke_root(tmp_path)
+    merged, _fingerprint = run_matrix.resolve_dataset_megatron_args(
+        "smoke", root, ["--train-data-path", "/custom/train"]
+    )
+    assert merged[merged.index("--train-data-path") + 1] == "/custom/train"
+    assert merged.count("--train-data-path") == 1
+    assert "--valid-data-path" in merged
+    assert "--test-data-path" in merged
 
 
 def test_missing_smoke_files_fail_closed(tmp_path):
@@ -179,7 +195,7 @@ def test_dry_run_prints_filled_command(tmp_path, monkeypatch, capsys):
     )
     assert run_matrix.main() == 0
     printed = capsys.readouterr().out
-    assert f"--data-path {root}/exports/smoke_train" in printed
+    assert f"--train-data-path {root}/exports/smoke_train" in printed
     assert f"--valid-data-path {root}/exports/smoke_validation" in printed
     assert f"--test-data-path {root}/exports/smoke_test" in printed
     assert "--split 80,10,10" in printed

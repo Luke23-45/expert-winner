@@ -52,6 +52,7 @@ FLAG_SCORE_FUNCTION = "--moe-router-score-function"
 FLAG_SCORE_SIGMOID = "sigmoid"
 FLAG_BIAS_UPDATE_RATE = "--moe-router-bias-update-rate"
 FLAG_DATA_PATH = "--data-path"
+FLAG_TRAIN_DATA_PATH = "--train-data-path"
 FLAG_VALID_DATA_PATH = "--valid-data-path"
 FLAG_TEST_DATA_PATH = "--test-data-path"
 FLAG_TOKENIZER_TYPE = "--tokenizer-type"
@@ -68,7 +69,13 @@ OWNED_FLAGS: frozenset[str] = frozenset(
         FLAG_CAPACITY_FACTOR,
         FLAG_SCORE_FUNCTION,
         FLAG_BIAS_UPDATE_RATE,
+        # --data-path stays owned (rejected in extras) even though the
+        # builder no longer emits it: Megatron forbids --data-path
+        # together with the split paths below, and the builder emits
+        # split paths, so an extra --data-path could only break the
+        # command.
         FLAG_DATA_PATH,
+        FLAG_TRAIN_DATA_PATH,
         FLAG_VALID_DATA_PATH,
         FLAG_TEST_DATA_PATH,
         FLAG_TOKENIZER_TYPE,
@@ -239,7 +246,7 @@ def build_run_command(
         FLAG_SCORE_FUNCTION, FLAG_SCORE_SIGMOID,
         FLAG_TOKENIZER_TYPE, FLAG_TOKENIZER_HF,
         FLAG_TOKENIZER_MODEL, str(config.tokenizer_dir),
-        FLAG_DATA_PATH, str(config.data_train_prefix),
+        FLAG_TRAIN_DATA_PATH, str(config.data_train_prefix),
         FLAG_VALID_DATA_PATH, str(config.data_valid_prefix),
         FLAG_TEST_DATA_PATH, str(config.data_test_prefix),
         FLAG_TRAIN_SAMPLES, str(train_samples),

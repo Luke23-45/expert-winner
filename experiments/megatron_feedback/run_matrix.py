@@ -371,7 +371,10 @@ def resolve_dataset_megatron_args(
             "Build the smoke exports first (docs/smoke-bench-howto.md)."
         )
     defaults = [
-        ("--data-path", str(files["data_train"])),
+        # Megatron forbids --data-path together with --valid/--test
+        # -data-path (arguments.py: exactly one data source), so the
+        # train prefix goes through --train-data-path, not --data-path.
+        ("--train-data-path", str(files["data_train"])),
         ("--valid-data-path", str(files["data_valid"])),
         ("--test-data-path", str(files["data_test"])),
         ("--split", SMOKE_SPLIT),
@@ -380,9 +383,18 @@ def resolve_dataset_megatron_args(
     ]
     explicit = set(megatron_arg)
     filled: list[str] = []
+    # An explicit --data-path is the blended source: adding split
+    # paths beside it would break Megatron's one-source rule, so the
+    # three path fills are skipped (the split fill still applies to
+    # the blended source).
+    blended = "--data-path" in explicit
+    path_flags = {"--train-data-path", "--valid-data-path", "--test-data-path"}
     for flag, value in defaults:
-        if flag not in explicit:
-            filled += [flag, value]
+        if flag in explicit:
+            continue
+        if blended and flag in path_flags:
+            continue
+        filled += [flag, value]
     fingerprint = compute_dataset_fingerprint(
         [*files["export_manifests"], files["tokenizer_manifest"]]
     )

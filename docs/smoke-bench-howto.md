@@ -105,7 +105,7 @@ python experiments/megatron_feedback/run_matrix.py \
 
 What `--dataset smoke` fills (only when `--data-mode real`):
 
-- `--data-path ./data/exports/smoke_train`,
+- `--train-data-path ./data/exports/smoke_train`,
   `--valid-data-path ./data/exports/smoke_validation`,
   `--test-data-path ./data/exports/smoke_test`
 - `--split 80,10,10` (matching smoke.yaml)

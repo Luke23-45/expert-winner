@@ -458,9 +458,9 @@ moe-bench bench build-command --plan plan-smoke.json --cell-id <cell> \
 Add an optional `--dataset {fineweb, smoke}` flag that ONLY
 fills in real-mode arguments from convention + the bench outputs:
 
-- smoke: `--data-path ./data/exports/smoke_train`
-  (+ `--valid-data-path` / `--test-data-path` equivalents via
-  `--megatron-arg`), `--split 80,10,10` (matching smoke fractions),
+- smoke: `--train-data-path ./data/exports/smoke_train`
+  (+ `--valid-data-path` / `--test-data-path`), `--split 80,10,10`
+  (matching smoke fractions),
   `--tokenizer-type HuggingFaceTokenizer`,
   `--tokenizer-model ./data/smoke/tokenizer/smoke-wordlevel`,
   `--data-fingerprint <sha of export manifests + tokenizer
