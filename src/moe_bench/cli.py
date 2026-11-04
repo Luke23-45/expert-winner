@@ -543,9 +543,20 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
 
     if args.bench_command == "preflight":
         plan = load_plan(args.plan)
+        # The adapter records the compatibility patch (Phase 4b); pass
+        # it, or preflight rejects the very patched state the launcher
+        # requires (it previously passed nothing, so any patched
+        # checkout failed this gate).
+        from moe_bench.bench.adapters.patch import (
+            PATCH_SHA256,
+            PATCHED_RELATIVE_PATH,
+        )
+
         results = run_preflight(
             plan=plan,
             megatron_root=Path(args.megatron_root) if args.megatron_root else None,
+            allowed_patch_paths=[PATCHED_RELATIVE_PATH],
+            patch_sha256=PATCH_SHA256,
             required_gpus=args.nproc,
             export_prefixes=[Path(item) for item in args.export_prefix],
             require_complete_plan=args.require_complete_plan,

@@ -103,7 +103,6 @@ def test_smoke_filling(tmp_path):
         "--train-data-path", str(exports / "smoke_train"),
         "--valid-data-path", str(exports / "smoke_validation"),
         "--test-data-path", str(exports / "smoke_test"),
-        "--split", "80,10,10",
         "--tokenizer-type", "HuggingFaceTokenizer",
         "--tokenizer-model", str(tokenizer_dir),
     ]
@@ -137,6 +136,14 @@ def test_explicit_train_data_path_keeps_split_fills(tmp_path):
     assert merged.count("--train-data-path") == 1
     assert "--valid-data-path" in merged
     assert "--test-data-path" in merged
+
+
+def test_explicit_split_without_blended_source_is_refused(tmp_path):
+    root = _setup_smoke_root(tmp_path)
+    with pytest.raises(SystemExit, match="does not apply to per-split"):
+        run_matrix.resolve_dataset_megatron_args(
+            "smoke", root, ["--split", "90,5,5"]
+        )
 
 
 def test_missing_smoke_files_fail_closed(tmp_path):
@@ -198,7 +205,7 @@ def test_dry_run_prints_filled_command(tmp_path, monkeypatch, capsys):
     assert f"--train-data-path {root}/exports/smoke_train" in printed
     assert f"--valid-data-path {root}/exports/smoke_validation" in printed
     assert f"--test-data-path {root}/exports/smoke_test" in printed
-    assert "--split 80,10,10" in printed
+    assert "--split" not in printed
     assert f"--tokenizer-model {root}/smoke/tokenizer/smoke-wordlevel" in printed
     assert "Prepared 4 cells" in printed
 

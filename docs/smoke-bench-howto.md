@@ -108,7 +108,10 @@ What `--dataset smoke` fills (only when `--data-mode real`):
 - `--train-data-path ./data/exports/smoke_train`,
   `--valid-data-path ./data/exports/smoke_validation`,
   `--test-data-path ./data/exports/smoke_test`
-- `--split 80,10,10` (matching smoke.yaml)
+- No `--split`: per-split files ARE their splits (80/10/10 fixed
+  when the data was built). Megatron forbids `--split` together
+  with per-split paths, and the filling refuses an explicit
+  `--split` without a blended `--data-path`.
 - `--tokenizer-type HuggingFaceTokenizer`,
   `--tokenizer-model ./data/smoke/tokenizer/smoke-wordlevel`
 - `--data-fingerprint`: SHA-256 over the three export manifests +
@@ -179,3 +182,16 @@ This run trains on smoke token ids (WordLevel vocab 850) — it
 proves the smoke prefix + tokenizer dir actually train under
 Megatron. It is not paper evidence and must never be quoted as a
 routing result.
+
+Two Colab gotchas, found by the CPU audit before any GPU time:
+
+- **Check the GPU first (`nvidia-smi`).** `--bf16` is hardcoded
+  in the run command, and bf16 matmuls need Ampere or newer. On a
+  pre-Ampere GPU (free-tier T4), the run will fail at the first
+  matmul, and `--megatron-arg --fp16` cannot fix it (Megatron
+  refuses both flags together). On T4, replace `--bf16` with
+  `--fp16` in the local `run_matrix.py` copy before executing —
+  a wiring-only change, since both arms use the same flag.
+- **Reruns need a fresh `--output-root`.** Execute refuses a
+  non-empty output directory; delete `./runs/smoke_gpu1` or pick
+  a new path before rerunning.

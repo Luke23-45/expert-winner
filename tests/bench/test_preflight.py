@@ -87,6 +87,36 @@ def test_megatron_check_passes_commit_with_clean_tree(wrong_commit_repo):
     assert "rogue" not in result.detail
 
 
+def test_megatron_check_passes_recorded_patch_path(wrong_commit_repo, monkeypatch):
+    # Mirror of the unexpected-edits test, but the dirty file IS the
+    # recorded compatibility patch path: passing it as allowed must
+    # pass (this is what the CLI does after the Phase 4b recording;
+    # previously the CLI passed nothing, so every patched checkout
+    # failed preflight even though the launcher requires it).
+    from moe_bench.bench import preflight
+
+    patched = wrong_commit_repo / "megatron" / "core" / "transformer"
+    patched.mkdir(parents=True)
+    mlp = patched / "mlp.py"
+    mlp.write_text("x = 1\n", encoding="utf-8")
+    _git(wrong_commit_repo, "add", "-A")
+    _git(wrong_commit_repo, "commit", "-q", "-m", "mlp")
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=str(wrong_commit_repo), check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    monkeypatch.setattr(preflight, "PINNED_MEGATRON_COMMIT", head)
+    # Tracked modification (not a new untracked file: plain porcelain
+    # collapses untracked directories, which would misreport the path).
+    mlp.write_text("x = 2\n", encoding="utf-8")
+    result = check_megatron_checkout(
+        wrong_commit_repo,
+        allowed_patch_paths=["megatron/core/transformer/mlp.py"],
+        patch_sha256="recorded",
+    )
+    assert result.status == PASS
+
+
 def test_plan_readiness_gates():
     incomplete = {"complete": False}
     assert check_plan_ready(incomplete, require_complete=False).status == SKIPPED

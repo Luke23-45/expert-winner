@@ -370,6 +370,23 @@ def resolve_dataset_megatron_args(
             f"{data_root}: {', '.join(str(p) for p in missing)}. "
             "Build the smoke exports first (docs/smoke-bench-howto.md)."
         )
+    explicit = set(megatron_arg)
+    # An explicit --data-path is the blended source: adding split
+    # paths beside it would break Megatron's one-source rule, so the
+    # three path fills are skipped (the split fill still applies to
+    # the blended source).
+    blended = "--data-path" in explicit
+    if "--split" in explicit and not blended:
+        # Megatron forbids --split together with per-split paths
+        # (BlendedMegatronDatasetConfig: "split and blend_per_split
+        # are incompatible"); the smoke splits are fixed when the
+        # data is built (80/10/10), not at training time.
+        raise SystemExit(
+            "--split does not apply to per-split data paths: Megatron "
+            "forbids --split together with --train/--valid/--test-data-path. "
+            "The smoke splits are fixed when the data is built; drop "
+            "--split, or pass --data-path for a blended source instead."
+        )
     defaults = [
         # Megatron forbids --data-path together with --valid/--test
         # -data-path (arguments.py: exactly one data source), so the
@@ -377,17 +394,14 @@ def resolve_dataset_megatron_args(
         ("--train-data-path", str(files["data_train"])),
         ("--valid-data-path", str(files["data_valid"])),
         ("--test-data-path", str(files["data_test"])),
-        ("--split", SMOKE_SPLIT),
         ("--tokenizer-type", "HuggingFaceTokenizer"),
         ("--tokenizer-model", str(files["tokenizer_dir"])),
     ]
-    explicit = set(megatron_arg)
+    if blended:
+        # Only the blended source takes --split; per-split files ARE
+        # their splits, so no --split is filled for them.
+        defaults.insert(3, ("--split", SMOKE_SPLIT))
     filled: list[str] = []
-    # An explicit --data-path is the blended source: adding split
-    # paths beside it would break Megatron's one-source rule, so the
-    # three path fills are skipped (the split fill still applies to
-    # the blended source).
-    blended = "--data-path" in explicit
     path_flags = {"--train-data-path", "--valid-data-path", "--test-data-path"}
     for flag, value in defaults:
         if flag in explicit:

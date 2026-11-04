@@ -459,8 +459,9 @@ Add an optional `--dataset {fineweb, smoke}` flag that ONLY
 fills in real-mode arguments from convention + the bench outputs:
 
 - smoke: `--train-data-path ./data/exports/smoke_train`
-  (+ `--valid-data-path` / `--test-data-path`), `--split 80,10,10`
-  (matching smoke fractions),
+  (+ `--valid-data-path` / `--test-data-path`), no `--split`
+  (per-split files ARE their splits; Megatron forbids `--split`
+  with per-split paths),
   `--tokenizer-type HuggingFaceTokenizer`,
   `--tokenizer-model ./data/smoke/tokenizer/smoke-wordlevel`,
   `--data-fingerprint <sha of export manifests + tokenizer
