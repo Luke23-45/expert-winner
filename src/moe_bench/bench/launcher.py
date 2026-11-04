@@ -104,7 +104,13 @@ def launch(
             "argv must be a non-empty list of non-empty strings (argv-only, "
             "never a shell string)."
         )
-    if load_run_state(run_dir).get("state") in TERMINAL_STATES:
+    # A missing state file means the run never started, so it is not
+    # terminal; only an existing terminal state refuses a relaunch.
+    # load_run_state stays fail-closed for downstream readers (a run dir
+    # without a state file is a never-started run, not a silent missing).
+    if (Path(run_dir) / STATE_FILENAME).exists() and load_run_state(run_dir).get(
+        "state"
+    ) in TERMINAL_STATES:
         raise BenchError(
             f"run at {run_dir} is already terminal; runs are immutable."
         )

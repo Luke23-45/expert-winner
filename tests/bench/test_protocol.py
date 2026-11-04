@@ -17,13 +17,18 @@ from moe_bench.bench.protocol import (
 from moe_bench.data.errors import BenchError
 
 
-def test_default_matrix_expands_to_180_cells():
+def test_default_matrix_expands_to_ungated_cells():
+    # The default lineup is the ungated arms only (M0, M2, M3): gated arms
+    # cannot enter a plan until their method-admission gate is recorded
+    # (comparison design section 3), so the 9-arm / 180-cell matrix is
+    # available only via explicit gated_arms once gates pass.
     protocol = default_protocol()
     cells = plan_matrix(protocol)
-    assert len(protocol.arm_ids) == len(ARM_SPECS) == 9
+    assert len(ARM_SPECS) == 9
+    assert protocol.arm_ids == ("M0", "M2", "M3")
     assert len(protocol.capacity_names) == 4
     assert len(protocol.seeds) == 5
-    assert len(cells) == 9 * 4 * 5
+    assert len(cells) == 3 * 4 * 5
     assert len({cell.cell_id for cell in cells}) == len(cells)
     # The primary contrast cells are M2/M3 at the 0.75 stress factor.
     primary = [cell for cell in cells if cell.is_primary_cell]
@@ -49,8 +54,10 @@ def test_matrix_is_deterministic_and_content_addressed():
 def test_matched_pair_params_must_be_identical():
     import dataclasses
 
+    # M0 must be present: it is a required arm, so a matched-pair-only
+    # protocol cannot validate. The identical-params check is unaffected.
     protocol = default_protocol(
-        seeds=(1,), arm_ids=(MATCHED_ARM, PRIMARY_ARM)
+        seeds=(1,), arm_ids=("M0", MATCHED_ARM, PRIMARY_ARM)
     )
     mutated = dataclasses.replace(
         protocol,
@@ -89,7 +96,7 @@ def test_plan_roundtrip_and_tamper_detection(tmp_path):
     protocol = default_protocol(seeds=(1, 2), arm_ids=("M0", "M2", "M3"))
     plan_path = tmp_path / "plan.json"
     plan = write_plan(protocol, plan_path)
-    assert plan["cell_count"] == 3 * 2 * 2
+    assert plan["cell_count"] == 3 * 2 * 4  # 3 arms, 2 seeds, 4 capacities
     assert plan["complete"] is False  # budget/manifest unfrozen by default
     loaded = load_plan(plan_path)
     assert loaded["protocol_hash"] == plan["protocol_hash"]

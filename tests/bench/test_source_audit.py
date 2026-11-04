@@ -27,16 +27,24 @@ def test_audit_fails_and_names_the_missing_anchors(tmp_path):
     for anchor in SOURCE_ANCHORS:
         target = tmp_path / anchor.relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
-        # Write all but the last anchor substring.
-        target.write_text(
-            "\n".join(anchor.required_substrings[:-1]) + "\n", encoding="utf-8"
+        # Write all but one anchor substring. Drop the LONGEST: a shorter
+        # substring may be contained in a longer one (e.g. 'expert_bias'
+        # inside '_update_router_expert_bias'), so dropping the last
+        # substring would leave it present and the audit would rightly pass.
+        drop = max(
+            range(len(anchor.required_substrings)),
+            key=lambda i: len(anchor.required_substrings[i]),
         )
+        kept = [
+            s for i, s in enumerate(anchor.required_substrings) if i != drop
+        ]
+        target.write_text("\n".join(kept) + "\n", encoding="utf-8")
     results = audit_pinned_source(tmp_path)
     with pytest.raises(BenchError, match="audit failed"):
         gate_audit(results)
     for result in results:
         assert not result.passed
-        assert result.missing  # every file is missing its last anchor
+        assert result.missing  # every file is missing exactly one anchor
 
 
 def test_audit_fails_on_a_missing_file(tmp_path):

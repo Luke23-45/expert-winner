@@ -57,7 +57,19 @@ def test_megatron_check_fails_on_wrong_commit(wrong_commit_repo):
     assert "pinned" in result.detail
 
 
-def test_megatron_check_fails_on_unexpected_edits(wrong_commit_repo):
+def test_megatron_check_fails_on_unexpected_edits(wrong_commit_repo, monkeypatch):
+    # The edits branch is unreachable with a wrong commit (the commit check
+    # short-circuits first, by design), and the pinned commit cannot be
+    # manufactured offline. Align the pinned constant to this fixture's real
+    # HEAD so the commit check passes and the REAL git status output drives
+    # the edits branch; the edits logic itself runs unmodified.
+    from moe_bench.bench import preflight
+
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=str(wrong_commit_repo), check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    monkeypatch.setattr(preflight, "PINNED_MEGATRON_COMMIT", head)
     (wrong_commit_repo / "rogue.py").write_text("x = 1\n", encoding="utf-8")
     result = check_megatron_checkout(
         wrong_commit_repo, allowed_patch_paths=(), patch_sha256=None

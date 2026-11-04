@@ -165,9 +165,14 @@ def test_holm_adjustment_matches_the_definition():
 def test_analysis_is_immutable_and_writes_report(analyzed):
     plan, run_root, analysis = analyzed
     assert (run_root / "report.md").is_file()
-    assert "not a" in (run_root / "report.md").read_text(encoding="utf-8")
+    # The report title is deterministic (analysis.py _render_report).
+    assert "# Track B paired-seed analysis" in (
+        run_root / "report.md"
+    ).read_text(encoding="utf-8")
+    # The fixture returns the plan dict, not its path; the plan file sits
+    # next to the runs dir (fixture layout: root/plan.json, root/runs/).
     with pytest.raises(BenchError, match="immutable"):
-        analyze_plan(plan.parent / "plan.json", run_root)
+        analyze_plan(run_root.parent / "plan.json", run_root)
 
 
 def test_bootstrap_p_values_are_well_formed(analyzed):

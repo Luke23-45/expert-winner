@@ -44,22 +44,27 @@ def test_record_mass_balance_holds():
 
 
 def test_record_rejects_conservation_violation():
-    row = _valid_row(requested=[3, 2, 2, 2, 2, 2, 2, 2])  # sums to 17, not 16
+    row = _valid_row(requested_counts=[3, 2, 2, 2, 2, 2, 2, 2])  # sums to 17, not 16
     with pytest.raises(BenchError, match="conservation"):
         validate_record(row, experts=8, top_k=2)
 
 
 def test_record_rejects_admitted_above_requested_or_capacity():
-    row = _valid_row(admitted=[3, 1, 1, 1, 1, 1, 1, 1])
+    # Isolate "exceed requested": admitted must exceed requested somewhere
+    # while staying within capacity everywhere, otherwise the capacity
+    # check fires first (the fixture capacity is [1]*8, below requested).
+    row = _valid_row(
+        capacity_counts=[4] * 8, admitted_counts=[3, 1, 1, 1, 1, 1, 1, 1]
+    )
     with pytest.raises(BenchError, match="exceed requested"):
         validate_record(row, experts=8, top_k=2)
-    row = _valid_row(capacity=[0, 1, 1, 1, 1, 1, 1, 1])
+    row = _valid_row(capacity_counts=[0, 1, 1, 1, 1, 1, 1, 1])
     with pytest.raises(BenchError, match="exceed capacity"):
         validate_record(row, experts=8, top_k=2)
 
 
 def test_record_rejects_rejected_vector_mismatch():
-    row = _valid_row(rejected=[0] * 8)
+    row = _valid_row(rejected_counts=[0] * 8)
     with pytest.raises(BenchError, match="R - A"):
         validate_record(row, experts=8, top_k=2)
 
@@ -75,6 +80,10 @@ def test_record_rejects_flag_disagreement():
 
 def test_writer_roundtrip_and_enforcement(tmp_path):
     path = tmp_path / "telemetry" / "rank_0.jsonl"
+    # The writer opens its .tmp sibling immediately and does not create
+    # parent dirs; production creates the telemetry dir first (adapter
+    # mkdirs before constructing the writer), so the test does the same.
+    path.parent.mkdir(parents=True, exist_ok=True)
     writer = RoutingTelemetryWriter(path, experts=8, top_k=2, flush_every_rows=2)
     for step in range(5):
         writer.write(_valid_row(step=step))
@@ -165,8 +174,11 @@ def test_no_drop_row_enforces_the_h4_identity():
 
     # Any divergence between requested and admitted under null capacity is a
     # schema violation (the H4 negative control enforced at write time).
+    # The divergent row must violate ONLY the identity: same admitted mass
+    # (16) so conservation still holds and the identity check is the one
+    # that fires.
     broken = dict(row)
-    broken["admitted_counts"] = [1, 2, 2, 2, 2, 2, 2, 2]
+    broken["admitted_counts"] = [3, 2, 2, 2, 2, 2, 2, 1]
     with pytest.raises(BenchError, match="no-drop identity"):
         validate_record(broken, experts=8, top_k=2)
 

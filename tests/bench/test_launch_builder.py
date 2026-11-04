@@ -108,7 +108,9 @@ def test_primary_stress_command_is_fully_frozen(env_paths, tmp_path):
     assert argv[1:3] == ["-m", "torch.distributed.run"]
     assert "--nproc-per-node=2" in argv
     assert "--device-ids=0,1" in argv
-    assert argv[4] == str(env_paths["megatron_root"] / "pretrain_gpt.py")
+    # Layout: [python, -m, torch.distributed.run, --nproc-per-node,
+    # --device-ids, script, ...]; the script follows both launcher flags.
+    assert argv[5] == str(env_paths["megatron_root"] / "pretrain_gpt.py")
     joined = dict(zip(argv, argv[1:]))
     assert joined[FLAG_NUM_EXPERTS] == "8"
     assert joined[FLAG_ROUTER_TOPK] == "2"

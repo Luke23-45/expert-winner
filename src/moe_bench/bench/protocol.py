@@ -243,12 +243,16 @@ def default_protocol(
 ) -> ExperimentProtocol:
     """Build a protocol with the design defaults (section 3 candidate lineup).
 
+    The default arm lineup is the UNGATED arms only (M0, M2, M3): gated
+    arms cannot enter a plan until their method-admission gate is recorded
+    as passed, so a default that included them could never validate (and
+    ``bench plan`` with no ``--arms`` could never produce a plan).
     ``gated_arms`` records method-admission gates as passed — pass it ONLY
     after the gate work (comparison design section 3) is actually done; it
     is an audited protocol field, not a switch to silence validation.
     """
     if arm_ids is None:
-        arm_ids = tuple(spec.id for spec in ARM_SPECS)
+        arm_ids = tuple(spec.id for spec in ARM_SPECS if not spec.requires_gate)
     arm_params = {
         arm_id: dict(ARM_BY_ID[arm_id].default_params) for arm_id in arm_ids
     }
