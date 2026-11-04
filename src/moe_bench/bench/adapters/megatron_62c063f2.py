@@ -36,6 +36,7 @@ import importlib
 import logging
 import os
 import weakref
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 

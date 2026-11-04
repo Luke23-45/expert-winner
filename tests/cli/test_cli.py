@@ -117,7 +117,8 @@ def test_replay_analyze_on_incomplete_run_fails(tmp_path):
     assert main(["replay", "analyze", "--run-dir", str(out)]) == 1
 
 
-def test_export_megatron_end_to_end(settings, tmp_path):    from moe_bench.data import pipeline
+def test_export_megatron_end_to_end(settings, tmp_path):
+    from moe_bench.data import pipeline
     from tests.conftest import FakeTokenizer, build_fake_dataset
 
     dataset = build_fake_dataset(

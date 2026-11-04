@@ -13,8 +13,8 @@ from __future__ import annotations
 import pytest
 
 from moe_bench.data.errors import ReplayError
-from moe_bench.replay import ReplayParams, load_replay_manifest, run_replay
-from moe_bench.replay.replay import _validate_arms
+from moe_bench.replay import ReplayParams, run_replay
+from moe_bench.replay.replay import _validate_arms, load_replay_manifest
 
 
 @pytest.mark.parametrize("bad", [

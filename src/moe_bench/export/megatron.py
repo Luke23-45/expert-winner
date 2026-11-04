@@ -53,7 +53,7 @@ _SPLITS = ("train", "validation", "test")
 _MAX_INT32 = 2**31
 
 
-@dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True)
 class ExportedPrefixManifest:
     """Typed manifest for one exported Megatron prefix."""
 

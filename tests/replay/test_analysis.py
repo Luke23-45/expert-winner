@@ -8,7 +8,7 @@ import pytest
 from moe_bench.data import jsonlio
 from moe_bench.data.errors import ReplayError
 from moe_bench.replay import ReplayParams, analyze_replay_run, run_replay
-from moe_bench.replay.conftest import make_scores
+from tests.replay.conftest import make_scores
 
 
 @pytest.fixture(scope="module")
