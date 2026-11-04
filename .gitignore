@@ -21,7 +21,9 @@ env/
 /multirun/
 # Bench data builds (raw corpus, tokenizer files, packed streams) stay out of Git;
 # only their manifests under docs/ or committed protocols describe them.
+# /data/ is the full FineWeb root; /data-smoke/ is the local CPU smoke root.
 /data/
+/data-smoke/
 
 # Tooling state and crash artifacts (never project files)
 /.zcode/
