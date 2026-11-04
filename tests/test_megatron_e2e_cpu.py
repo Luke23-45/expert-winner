@@ -7,12 +7,11 @@ validating:
   - protocol.yaml loading
   - smoke cell generation (4 cells)
   - command construction per cell
-  - manifest generation
+  - dry-run prints commands and creates no output dir
 
 The Megatron SHA check is bypassed via monkeypatch (test-only);
 on the real Colab run the pinned SHA is enforced.
 """
-import json
 import sys
 import tempfile
 from pathlib import Path
@@ -36,11 +35,7 @@ def test_dry_run_smoke_end_to_end():
         def fake_git_value(root, *args):
             if args[:2] == ("rev-parse", "HEAD"):
                 return "62c063f2b731b57b1c2031b2b4f4c6a769271ccb"
-            if args[:2] == ("status", "--porcelain"):
-                return ""  # clean
-            if args[:2] == ("rev-parse", "HEAD"):
-                return "testhead"
-            return ""
+            return ""  # clean status
         with mock.patch.object(run_matrix, "git_value", side_effect=fake_git_value):
             test_args = [
                 "run_matrix.py",
@@ -55,9 +50,9 @@ def test_dry_run_smoke_end_to_end():
                 rc = run_matrix.main()
 
         assert rc == 0, "dry-run main() must return 0"
-        # Dry-run prints commands but creates no output dir (no --execute).
-        assert not out_root.exists() or not any(out_root.iterdir()), \
-            "dry-run must not create run directories"
+        # Dry-run creates no output dir at all (mkdir is execute-only,
+        # run_matrix.py:340); the old "or empty" disjunct could never fail.
+        assert not out_root.exists(), "dry-run must not create run directories"
 
         print("PASS: dry-run smoke end-to-end (4 cells, commands printed)")
 

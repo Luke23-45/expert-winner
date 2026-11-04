@@ -30,9 +30,15 @@ def test_successful_run_records_lifecycle(tmp_path):
     state = launch(_ok_command(), run_dir)
     assert state["state"] == STATE_SUCCEEDED
     assert state["exit_code"] == 0
+    # duration_s is round(..., 3) and can legitimately be 0.0 for a fast
+    # command, so >= 0.0 is tautological; instead pin its type and that
+    # the persisted state round-trips exactly.
+    assert isinstance(state["duration_s"], float)
     assert state["duration_s"] >= 0.0
     stored = load_run_state(run_dir)
     assert stored["state"] == STATE_SUCCEEDED
+    assert stored["duration_s"] == state["duration_s"]
+    assert stored["exit_code"] == state["exit_code"]
     assert (run_dir / "logs" / "stdout.log").read_text(encoding="utf-8").strip() == "ok"
     assert (run_dir / "plan_snapshot.json").is_file()
 

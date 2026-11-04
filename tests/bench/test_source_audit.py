@@ -44,7 +44,9 @@ def test_audit_fails_and_names_the_missing_anchors(tmp_path):
         gate_audit(results)
     for result in results:
         assert not result.passed
-        assert result.missing  # every file is missing exactly one anchor
+        # Every file is missing exactly one anchor (the dropped substring);
+        # bare truthiness would also pass if a drop broke several anchors.
+        assert len(result.missing) == 1
 
 
 def test_audit_fails_on_a_missing_file(tmp_path):

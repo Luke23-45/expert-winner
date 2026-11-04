@@ -3,12 +3,14 @@ Dedicated wiring tests for the megatron_feedback GPU-1 smoke experiment.
 
 Scope (and ONLY this scope):
   - GPU auto-detection logic (experiments/megatron_feedback/gpu_autodetect.py)
-  - End-to-end wiring of the documented smoke command WITHOUT a GPU:
+  - The documented smoke command, run for real in dry-run mode:
         run_matrix.py --megatron-root <dir> --output-root <fresh dir>
             --nproc-per-node 1 --device-ids 0
-            --profile smoke --steps 20 --execute
-      followed by:
-        analyze.py <runs dir>
+            --profile smoke --steps 20
+  - End-to-end wiring with a stubbed training subprocess (the training
+    process itself is the only mocked piece): real run_matrix --execute
+    output layout, completed with synthetic telemetry + validation lines
+    exactly as a real run would produce, then the REAL analyze.py.
   - Analyzer precondition: must fail cleanly (not crash) when the runs
     dir has no completed training output — the exact failure Krishna hit.
 
@@ -20,10 +22,10 @@ These tests do NOT:
 Run: python3 -m pytest tests/test_megatron_smoke_wiring.py -v
 """
 
+import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -38,6 +40,37 @@ from gpu_autodetect import (  # noqa: E402
     resolve_devices,
     _parse_ids,
 )
+import run_matrix  # noqa: E402
+from analyze import main as analyze_main  # noqa: E402
+
+
+def _fake_git_value(root, *args):
+    # Pinned-SHA guard bypass (test-only; the real run enforces it),
+    # plus a clean tree. Same convention as test_megatron_e2e_cpu.py.
+    if args[:2] == ("rev-parse", "HEAD"):
+        return "62c063f2b731b57b1c2031b2b4f4c6a769271ccb"
+    return ""
+
+
+def _torch_mock(count=1):
+    torch_mock = mock.MagicMock()
+    torch_mock.cuda.is_available.return_value = True
+    torch_mock.cuda.device_count.return_value = count
+    return torch_mock
+
+
+def _fake_megatron_root(tmp_path):
+    fake_megatron = tmp_path / "Megatron-LM"
+    fake_megatron.mkdir()
+    (fake_megatron / "pretrain_gpt.py").write_text("# fake entry point\n")
+    return fake_megatron
+
+
+def _telemetry_row(step, *, requested, admitted, capacity=None):
+    return {"step": step, "layer": 1, "requested_local": requested,
+            "admitted_local": admitted, "capacity_local": capacity,
+            "bias_before": [0.0] * len(admitted),
+            "bias_after": [0.0] * len(admitted)}
 
 
 # ---------------------------------------------------------------------------
@@ -119,125 +152,192 @@ class TestAutoDetect:
 
 
 # ---------------------------------------------------------------------------
-# 2. Smoke command structure validation (no execution)
+# 2. Smoke command structure, through the REAL launcher (dry-run)
 # ---------------------------------------------------------------------------
-SMOKE_ARGS = {
-    "nproc_per_node": 1,
-    "device_ids": "0",
-    "profile": "smoke",
-    "steps": 20,
-}
-
-
+# The old tests in this section asserted against this file's own SMOKE_ARGS
+# dict literal and could never fail. They are replaced by dry-run runs of
+# the real run_matrix.main(), asserting on the commands it actually prints.
+# Device selection is not visible in dry-run output (it is env-only); it is
+# covered by TestAutoDetect and the execute tests in section 4.
 class TestSmokeCommandStructure:
-    def test_profile_is_smoke(self):
-        assert SMOKE_ARGS["profile"] == "smoke"
+    def _dry_run(self, tmp_path, monkeypatch, capsys):
+        fake_megatron = _fake_megatron_root(tmp_path)
+        out_root = tmp_path / "smoke_gpu1"
+        monkeypatch.setattr(run_matrix, "git_value", _fake_git_value)
+        argv = ["run_matrix.py", "--megatron-root", str(fake_megatron),
+                "--output-root", str(out_root), "--nproc-per-node", "1",
+                "--device-ids", "0", "--profile", "smoke", "--steps", "20"]
+        with mock.patch.object(sys, "argv", argv):
+            rc = run_matrix.main()
+        assert rc == 0
+        lines = capsys.readouterr().out.splitlines()
+        commands = [ln for ln in lines if "torch.distributed.run" in ln]
+        return commands, out_root
 
-    def test_single_worker_single_device(self):
-        assert SMOKE_ARGS["nproc_per_node"] == 1
-        assert SMOKE_ARGS["device_ids"] == "0"
+    def test_profile_is_smoke(self, tmp_path, monkeypatch, capsys):
+        commands, _ = self._dry_run(tmp_path, monkeypatch, capsys)
+        assert len(commands) == 4  # smoke = 4 cells
+        for cmd in commands:
+            assert "--num-layers 2 --hidden-size 128" in cmd
+            assert "--train-iters 20" in cmd
 
-    def test_steps_positive_small(self):
-        # Smoke must be short; 20 steps is a wiring check, not research.
-        assert 1 <= SMOKE_ARGS["steps"] <= 100
+    def test_single_worker_single_device(self, tmp_path, monkeypatch, capsys):
+        commands, _ = self._dry_run(tmp_path, monkeypatch, capsys)
+        assert all("--nproc_per_node=1" in cmd for cmd in commands)
+
+    def test_feedback_cells_carry_bias_and_capacity_flags(self, tmp_path, monkeypatch, capsys):
+        # All smoke cells are requested/admitted, so all enable expert bias;
+        # exactly the two capacity-factor cells carry the capacity flag.
+        commands, _ = self._dry_run(tmp_path, monkeypatch, capsys)
+        assert all("--moe-router-enable-expert-bias" in c for c in commands)
+        assert sum("--moe-expert-capacity-factor 1.0" in c for c in commands) == 2
 
     def test_device_ids_parse(self):
-        assert _parse_ids(SMOKE_ARGS["device_ids"]) == [0]
+        assert _parse_ids("0") == [0]
 
-    def test_output_dir_is_fresh_per_run(self, tmp_path):
-        # The smoke command uses a FRESH output dir (smoke_gpu1), never
-        # reusing a stale one. Verify the convention: dir must not exist
-        # before the run, or the launcher must refuse to clobber.
-        fresh = tmp_path / "smoke_gpu1"
-        assert not fresh.exists()
-        fresh.mkdir()
-        # A second run targeting the same dir must be detectable:
-        assert fresh.exists()  # launcher should abort or require --overwrite
+    def test_output_dir_is_fresh_per_run(self, tmp_path, monkeypatch, capsys):
+        # Dry-run must not create the output dir; the execute path refuses
+        # a non-empty one (covered by the execute tests).
+        _, out_root = self._dry_run(tmp_path, monkeypatch, capsys)
+        assert not out_root.exists()
 
-    def test_megatron_root_must_exist(self, tmp_path):
-        # --megatron-root pointing nowhere must be caught before launch.
-        missing = tmp_path / "Megatron-LM-missing"
-        assert not missing.exists()
+    def test_megatron_root_must_exist(self, tmp_path, monkeypatch):
+        # run_command refuses a root without the Megatron entry point.
+        fake_megatron = tmp_path / "Megatron-LM"
+        fake_megatron.mkdir()  # no pretrain_gpt.py
+        monkeypatch.setattr(run_matrix, "git_value", _fake_git_value)
+        argv = ["run_matrix.py", "--megatron-root", str(fake_megatron),
+                "--output-root", str(tmp_path / "smoke_gpu1"),
+                "--profile", "smoke", "--steps", "20"]
+        with mock.patch.object(sys, "argv", argv):
+            with pytest.raises(FileNotFoundError, match="Expected Megatron entry point"):
+                run_matrix.main()
 
 
 # ---------------------------------------------------------------------------
 # 3. Analyzer precondition: clean failure on empty runs dir
 # ---------------------------------------------------------------------------
 class TestAnalyzerPrecondition:
-    def test_empty_runs_dir_detected(self, tmp_path):
-        # This is the exact failure Krishna hit: analyze.py ran against a
-        # runs dir with no completed training. The analyzer must detect
-        # this and report it cleanly instead of crashing with a traceback.
+    def test_empty_runs_dir_fails_cleanly(self, tmp_path):
+        # The exact failure Krishna hit: analyze.py against a runs dir with
+        # no completed training. The real analyzer must return 1 with a
+        # readable violations file, not a traceback.
         runs_dir = tmp_path / "smoke_gpu1"
         runs_dir.mkdir()
-        result_files = list(runs_dir.glob("**/results*.json"))
-        assert result_files == []  # precondition: nothing to analyze
+        with mock.patch.object(sys, "argv", ["analyze.py", str(runs_dir)]):
+            rc = analyze_main()
+        assert rc == 1
+        checks = json.loads((runs_dir / "telemetry_checks.json").read_text())
+        errors = [v["error"] for v in checks["violations"]]
+        assert "no run cell metadata found" in errors
+        assert "no paired requested/admitted drop-off control found" in errors
 
-    def test_analyzer_contract(self):
-        # Contract analyze.py must satisfy (enforced by TestEndToEnd):
-        #   analyze.py <runs_dir>  -> exit 0 with summary IF results exist
-        #   analyze.py <empty dir> -> exit != 0 with a human-readable message
-        # Verify the contract is actually exercised by the end-to-end tests:
-        e2e = TestEndToEnd()
-        assert hasattr(e2e, "test_full_flow_succeeds")
-        assert hasattr(e2e, "test_analyze_gated_on_training")
+    def test_missing_runs_dir_errors_without_traceback(self, tmp_path):
+        # A nonexistent runs dir is an argparse error (exit 2), not a crash.
+        with mock.patch.object(sys, "argv", ["analyze.py", str(tmp_path / "nope")]):
+            with pytest.raises(SystemExit) as exc:
+                analyze_main()
+        assert exc.value.code == 2
 
 
 # ---------------------------------------------------------------------------
-# 4. End-to-end dry-run wiring (mocked training, real file flow)
+# 4. End-to-end wiring: real launcher -> real analyzer (no GPU)
 # ---------------------------------------------------------------------------
 class TestEndToEnd:
-    """Simulate the full smoke flow with a fake training step.
-
-    This validates the WIRING (arg parsing -> output dir -> result files
-    -> analyzer input) without a GPU or Megatron. If this passes, the only
-    remaining risk on the real GPU run is inside Megatron itself.
+    """The training process is the ONLY stubbed piece: subprocess.run
+    returns success without executing anything. Everything else — cell
+    generation, run-dir layout, manifests, command.txt, the analyzer's
+    parsing and checks — runs for real. Each run dir is then completed
+    with the telemetry rows and validation lines a real run would produce.
     """
 
-    def _fake_run_matrix(self, output_root: Path, steps: int) -> int:
-        """Stand-in for `run_matrix.py --execute`: writes result files
-        in the layout analyze.py expects. Returns exit code."""
-        output_root.mkdir(parents=True, exist_ok=True)
-        # Minimal result artifact a real run must produce:
-        (output_root / "config.json").write_text(
-            '{"profile": "smoke", "steps": %d, "nproc_per_node": 1, '
-            '"device_ids": [0]}' % steps
-        )
-        (output_root / "results.json").write_text(
-            '{"status": "completed", "steps": %d}' % steps
-        )
-        return 0
+    def _execute_smoke(self, tmp_path, monkeypatch, steps, returncode=0):
+        fake_megatron = _fake_megatron_root(tmp_path)
+        out_root = tmp_path / "smoke_gpu1"
+        monkeypatch.setattr(run_matrix, "git_value", _fake_git_value)
+        monkeypatch.setattr(run_matrix, "ensure_megatron_compat_patch",
+                            lambda root: "0" * 64)
+        monkeypatch.setattr(run_matrix, "preflight_dataset_helper", lambda root: None)
+        monkeypatch.setattr(
+            run_matrix.subprocess, "run",
+            lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, returncode,
+                                                              stdout="", stderr=""))
+        argv = ["run_matrix.py", "--megatron-root", str(fake_megatron),
+                "--output-root", str(out_root), "--nproc-per-node", "1",
+                "--device-ids", "0", "--profile", "smoke", "--steps", str(steps),
+                "--execute"]
+        # require_cuda sets CUDA_VISIBLE_DEVICES in this process; restore it.
+        with mock.patch.dict(os.environ, {}, clear=False):
+            with mock.patch.dict(sys.modules, {"torch": _torch_mock(1)}):
+                with mock.patch.object(sys, "argv", argv):
+                    return run_matrix.main(), out_root
 
-    def _fake_analyze(self, runs_dir: Path) -> tuple[int, str]:
-        """Stand-in for `analyze.py <runs_dir>`: returns (exit, message)."""
-        results = list(runs_dir.glob("**/results.json"))
-        if not results:
-            return 1, "no completed training results in %s" % runs_dir
-        return 0, "analyzed %d result file(s)" % len(results)
+    def _complete_and_analyze(self, out_root, steps):
+        requested = [2, 2, 0, 2, 1, 1, 0, 0]  # 8 experts, sum 8
+        for run_dir in sorted(out_root.iterdir()):
+            if not run_dir.is_dir() or not (run_dir / "cell.json").is_file():
+                continue
+            cell = json.loads((run_dir / "cell.json").read_text())
+            capacity = [4] * 8 if cell["capacity_factor"] != "disabled" else None
+            telemetry_dir = run_dir / "telemetry"
+            telemetry_dir.mkdir(exist_ok=True)
+            with (telemetry_dir / "rank0_layers.jsonl").open("w", encoding="utf-8") as handle:
+                for step in range(steps):
+                    handle.write(json.dumps(_telemetry_row(
+                        step, requested=requested, admitted=requested,
+                        capacity=capacity)) + "\n")
+            # Execute left an empty stdout.log (the stub wrote nothing);
+            # append the validation line a real run would print.
+            with (run_dir / "stdout.log").open("a", encoding="utf-8") as handle:
+                handle.write(f"validation loss at iteration {steps} on validation set: "
+                             "lm loss value: 2.5\n")
+        with mock.patch.object(sys, "argv", ["analyze.py", str(out_root)]):
+            rc = analyze_main()
+        checks = json.loads((out_root / "telemetry_checks.json").read_text())
+        return rc, checks
 
-    def test_full_flow_succeeds(self, tmp_path):
-        runs_dir = tmp_path / "smoke_gpu1"
-        rc = self._fake_run_matrix(runs_dir, steps=20)
+    def test_full_flow_succeeds(self, tmp_path, monkeypatch):
+        rc, out_root = self._execute_smoke(tmp_path, monkeypatch, steps=20)
         assert rc == 0
-        assert (runs_dir / "results.json").exists()
-        arc, msg = self._fake_analyze(runs_dir)
-        assert arc == 0, msg
+        run_dirs = [d for d in sorted(out_root.iterdir()) if d.is_dir()]
+        assert len(run_dirs) == 4
+        for run_dir in run_dirs:
+            assert (run_dir / "cell.json").is_file()
+            assert (run_dir / "command.txt").is_file()
+            assert json.loads((run_dir / "manifest.json").read_text())["status"] == "completed"
+        arc, checks = self._complete_and_analyze(out_root, steps=20)
+        assert arc == 0, checks["violations"]
+        assert checks["violations"] == []
 
-    def test_analyze_gated_on_training(self, tmp_path):
-        # The user's rule: run analyzer ONLY if training completes.
-        # If training "fails" (no results.json), analyze must refuse.
-        runs_dir = tmp_path / "smoke_gpu1"
-        runs_dir.mkdir()
-        arc, msg = self._fake_analyze(runs_dir)
-        assert arc != 0
-        assert "no completed training results" in msg
+    def test_analyze_gated_on_training(self, tmp_path, monkeypatch):
+        # Training fails (stub returns 1): the launcher aborts after the
+        # first cell, leaving a run dir with no telemetry and an empty
+        # stdout.log. The analyzer must refuse that dir (nonzero + a
+        # readable violation), not report success. Note: analyze reads
+        # cell.json/telemetry/stdout.log, not manifest status, so the
+        # gate here is the absence of analyzable training output.
+        with pytest.raises(SystemExit, match="failed"):
+            self._execute_smoke(tmp_path, monkeypatch, steps=20, returncode=1)
+        out_root = tmp_path / "smoke_gpu1"
+        failed = [d for d in sorted(out_root.iterdir()) if d.is_dir()]
+        assert len(failed) == 1
+        assert json.loads((failed[0] / "manifest.json").read_text())["status"] == "failed"
+        with mock.patch.object(sys, "argv", ["analyze.py", str(out_root)]):
+            arc = analyze_main()
+        assert arc == 1
+        checks = json.loads((out_root / "telemetry_checks.json").read_text())
+        errors = [v["error"] for v in checks["violations"]]
+        assert any(e.startswith("explicit validation-set loss not found in stdout.log")
+                   for e in errors)
 
-    def test_steps_flow_end_to_end(self, tmp_path):
+    def test_steps_flow_end_to_end(self, tmp_path, monkeypatch):
         for steps in (1, 20):
-            d = tmp_path / f"smoke_{steps}"
-            assert self._fake_run_matrix(d, steps=steps) == 0
-            arc, _ = self._fake_analyze(d)
-            assert arc == 0
+            sub = tmp_path / f"run_{steps}"
+            sub.mkdir()
+            rc, out_root = self._execute_smoke(sub, monkeypatch, steps=steps)
+            assert rc == 0
+            arc, checks = self._complete_and_analyze(out_root, steps=steps)
+            assert arc == 0, checks["violations"]
 
 
 # ---------------------------------------------------------------------------

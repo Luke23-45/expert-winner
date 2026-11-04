@@ -88,14 +88,22 @@ def test_export_train_matches_the_frozen_stream(built, settings, tmp_path):
 
 def test_export_only_when_the_split_is_nonempty(built, settings, tmp_path):
     dataset, build_dir, counts = built
+    # Deterministic fixture counts (fixed salt + fixed ids): validation has
+    # exactly exp-b-000/exp-b-047, test has none. Pinning this makes both
+    # branches below provably live instead of conditionally dead.
+    assert counts == {"train": 125, "validation": 2, "test": 0}
+    branches = {}
     for split in ("validation", "test"):
         out_prefix = tmp_path / f"fineweb_{split}"
         if counts[split] == 0:
             with pytest.raises(ExportError, match="produced no documents"):
                 export_split(settings, dataset, build_dir, split, out_prefix)
+            branches[split] = "empty"
         else:
             manifest = export_split(settings, dataset, build_dir, split, out_prefix)
             assert manifest.sequence_count == counts[split]
+            branches[split] = "exported"
+    assert branches == {"validation": "exported", "test": "empty"}
 
 
 def test_export_is_immutable(built, settings, tmp_path):
@@ -161,3 +169,40 @@ def test_resolve_build_dir_requires_explicit_choice_when_ambiguous(
     pipeline.stage_build_documents(variant, dataset)
     with pytest.raises(ExportError, match="build-id"):
         resolve_build_dir(settings, dataset, None)
+
+
+def test_verify_export_catches_tampered_bin(built, settings, tmp_path):
+    from moe_bench.data.errors import DataProtocolError
+
+    dataset, build_dir, counts = built
+    out_prefix = tmp_path / "fineweb_train"
+    export_split(settings, dataset, build_dir, "train", out_prefix)
+    bin_path = out_prefix.with_name(out_prefix.name + ".bin")
+    payload = bytearray(bin_path.read_bytes())
+    payload[0] ^= 0xFF
+    bin_path.write_bytes(bytes(payload))
+    with pytest.raises(DataProtocolError, match="content hash changed"):
+        verify_export(out_prefix)
+
+
+def test_verify_export_fast_skips_hash_but_keeps_layout(built, settings, tmp_path):
+    dataset, build_dir, counts = built
+    out_prefix = tmp_path / "fineweb_train"
+    export_split(settings, dataset, build_dir, "train", out_prefix)
+    bin_path = out_prefix.with_name(out_prefix.name + ".bin")
+    payload = bytearray(bin_path.read_bytes())
+    payload[0] ^= 0xFF
+    bin_path.write_bytes(bytes(payload))
+    # Same tamper as above, but --fast skips the hash: layout still agrees.
+    report = verify_export(out_prefix, fast=True)
+    assert report["sequence_count"] == counts["train"]
+
+
+def test_verify_export_missing_artifact_fails(built, settings, tmp_path):
+    dataset, build_dir, counts = built
+    out_prefix = tmp_path / "fineweb_train"
+    export_split(settings, dataset, build_dir, "train", out_prefix)
+    idx_path = out_prefix.with_name(out_prefix.name + ".idx")
+    idx_path.unlink()
+    with pytest.raises(ExportError, match="missing"):
+        verify_export(out_prefix)

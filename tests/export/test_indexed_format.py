@@ -137,3 +137,41 @@ def test_write_data_validates_int32_bounds(tmp_path):
         write_data(tmp_path / "bad.bin", [np.asarray([2**31], dtype=np.int64)])
     with pytest.raises(ExportError, match="aligned"):
         write_data(tmp_path / "mis.bin", [b"\x01\x02\x03"])
+
+
+def test_empty_index_rejected(tmp_path):
+    from moe_bench.export.indexed_format import write_index
+
+    # Empty sequences are not representable: write_index fails closed
+    # rather than writing a degenerate index.
+    with pytest.raises(ExportError, match="nonempty"):
+        write_index(tmp_path / "empty.idx", np.asarray([], dtype=np.int64),
+                    dtype_code=4, document_indices=np.array([0]))
+
+
+def test_zero_length_sequence_round_trips(tmp_path):
+    from moe_bench.export.indexed_format import read_index, write_index
+
+    idx_path = tmp_path / "zero.idx"
+    write_index(idx_path, np.asarray([0, 3], dtype=np.int64), dtype_code=4,
+                document_indices=np.array([0, 1, 2]))
+    meta = read_index(idx_path)
+    assert meta.sequence_count == 2
+    assert meta.token_total == 3
+    assert list(meta.sequence_lengths) == [0, 3]
+
+
+def test_dtype_code_round_trips_and_unknown_rejected(tmp_path):
+    from moe_bench.export.indexed_format import read_index, write_index
+
+    idx_path = tmp_path / "int8.idx"
+    write_index(idx_path, np.asarray([2], dtype=np.int64), dtype_code=2,
+                document_indices=np.array([0, 1]))
+    meta = read_index(idx_path)
+    assert meta.dtype_code == 2
+    assert meta.sequence_pointers[0] == 0
+    # write_index looks the code up in DTYPE_CODE_TO_NAME: unknown codes
+    # fail with KeyError rather than writing a corrupt index.
+    with pytest.raises(KeyError):
+        write_index(tmp_path / "bad.idx", np.asarray([1], dtype=np.int64),
+                    dtype_code=99, document_indices=np.array([0, 1]))

@@ -104,7 +104,8 @@ def test_full_preflight_dev_mode_allows_skips(tmp_path):
     assert failures == []
     from moe_bench.bench.preflight import gate
 
-    gate(results, allow_skipped=True)  # must not raise
+    # gate() returns None on success; pinning the return beats "must not raise".
+    assert gate(results, allow_skipped=True) is None
 
 
 def test_gate_raises_on_failures():

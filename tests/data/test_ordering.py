@@ -75,3 +75,15 @@ def test_seeds_share_documents_but_may_reorder(ordered):
     first = next(iter(sets.values()))
     for seed, id_set in sets.items():
         assert id_set == first
+    # The old test never asserted the "may reorder" half. For this fixture
+    # (7 train documents, seeds 17 vs 18) the orders do differ; pin that.
+    orders = {
+        seed: [
+            row["document_id"]
+            for row in jsonlio.iter_jsonl(build_dir / manifest.order_file)
+        ]
+        for seed, manifest in manifests.items()
+    }
+    order_lists = list(orders.values())
+    assert len(order_lists) == 2
+    assert order_lists[0] != order_lists[1]

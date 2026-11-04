@@ -64,15 +64,38 @@ def test_documents_sorted_by_shard_position_then_row(built):
     assert keyed == sorted(keyed)
 
 
+def _independent_split(document_id, settings):
+    """Split from first principles (hashlib + exact integer arithmetic),
+    sharing nothing with moe_bench.data.hashing or tests.conftest.
+    Mirrors the composition test_hashing verifies independently."""
+    import hashlib
+
+    from tests.conftest import FAKE_COMMIT
+
+    digest = hashlib.sha256(
+        (settings.data.salts.split + "\x00" + FAKE_COMMIT + "\x00" + document_id).encode(
+            "utf-8"
+        )
+    ).digest()
+    u = int.from_bytes(digest[:8], "big")
+    if 50 * u < 49 * (1 << 64):
+        return "train"
+    if 100 * u < 99 * (1 << 64):
+        return "validation"
+    return "test"
+
+
 def test_document_split_expectations_match_rule(built, settings):
     dataset, _manifest = built
     build_dir = next((dataset / paths.BUILDS_DIR_NAME).iterdir())
+    # The old assertion (expected_split(...) in {train, validation, test})
+    # could never fail: expected_split returns one of those three by
+    # construction. Instead, every built document's split under the shared
+    # rule helper must equal the fully independent computation.
     for row in jsonlio.iter_jsonl(build_dir / paths.DOCUMENTS_FILENAME):
-        assert expected_split(row["document_id"], settings) in {
-            "train",
-            "validation",
-            "test",
-        }
+        assert expected_split(row["document_id"], settings) == _independent_split(
+            row["document_id"], settings
+        )
 
 
 def test_stage_is_immutable(built, settings):

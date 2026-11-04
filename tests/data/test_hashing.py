@@ -114,3 +114,49 @@ def test_shard_sort_key_uses_digest_then_path():
 def test_negative_seed_rejected():
     with pytest.raises(ValueError):
         hashing.order_digest("s", -1, "doc")
+
+
+def test_split_unit_rejects_short_digest():
+    with pytest.raises(ValueError, match="at least 8 bytes"):
+        hashing.split_unit(b"short")
+
+
+def test_order_digest_rejects_negative_seed():
+    with pytest.raises(ValueError, match="nonnegative"):
+        hashing.order_digest("salt", -1, "doc")
+
+
+def test_assign_split_rejects_inconsistent_boundaries():
+    with pytest.raises(ValueError, match="inconsistent"):
+        hashing.assign_split(0, 0.99, 0.98)
+
+
+def test_assert_file_sha256_fails_closed_on_mismatch(tmp_path):
+    from moe_bench.data.errors import DataProtocolError
+
+    path = tmp_path / "payload.bin"
+    path.write_bytes(b"original bytes")
+    expected = hashing.sha256_bytes(b"original bytes")
+    assert hashing.assert_file_sha256(path, expected, "payload") == expected
+    path.write_bytes(b"tampered bytes")
+    with pytest.raises(DataProtocolError, match="content hash changed"):
+        hashing.assert_file_sha256(path, expected, "payload")
+
+
+def test_split_distribution_roughly_matches_fractions():
+    # 2000 deterministic ids under 0.98/0.99: each 1% split should hold
+    # ~20 documents; loose bounds (no flakiness: ids are fixed, but the
+    # test asserts the distribution shape, not exact counts).
+    from collections import Counter
+
+    counts = Counter(
+        hashing.assign_split(
+            hashing.split_unit(hashing.split_digest("moe-feedback-data-split-v1", FAKE_COMMIT, f"dist-{i:04d}")),
+            0.98,
+            0.99,
+        )
+        for i in range(2000)
+    )
+    assert counts["train"] > 1900
+    assert 5 <= counts["validation"] <= 60
+    assert 5 <= counts["test"] <= 60

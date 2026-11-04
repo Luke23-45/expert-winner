@@ -110,7 +110,10 @@ def test_tampered_build_identity_fails(completed):
 def test_raise_on_failure_reports_failures(completed):
     settings, dataset = completed
     results = checks.run_checks(settings, dataset)
-    checks.raise_on_failure(results)  # must not raise on the clean fixture
+    # raise_on_failure returns None on success; pinning the return beats
+    # "must not raise", and the no-failure path is now explicit.
+    assert all(result.status != checks.FAIL for result in results)
+    assert checks.raise_on_failure(results) is None
 
 
 def test_verify_is_read_only_and_never_creates_a_build(settings, tmp_path):
@@ -125,3 +128,17 @@ def test_verify_is_read_only_and_never_creates_a_build(settings, tmp_path):
     assert by_name["build_identity_reproducible"].detail.startswith("no build")
     assert not (dataset / "builds").exists()  # nothing was created
     assert data_pipeline.find_build_dirs(dataset) == []
+
+
+def test_budget_check_fails_when_no_packing_covers_budget(completed):
+    settings, dataset = completed
+    budgeted = dataclasses.replace(
+        settings,
+        data=dataclasses.replace(settings.data, token_budget=10**9),
+    )
+    results = checks.run_checks(budgeted, dataset)
+    by_name = {result.name: result for result in results}
+    # FAIL path of the same check the budgeted test covers for PASS:
+    # no train packing reaches a billion tokens.
+    assert by_name["token_budget_supplied"].status == checks.FAIL
+    assert "1000000000" in by_name["token_budget_supplied"].detail
