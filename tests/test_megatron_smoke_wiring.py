@@ -34,14 +34,14 @@ import pytest
 FEEDBACK_DIR = Path(__file__).resolve().parent.parent / "experiments" / "megatron_feedback"
 sys.path.insert(0, str(FEEDBACK_DIR))
 
-from gpu_autodetect import (  # noqa: E402
-    GPUConfigError,
-    detect_gpu_count,
-    resolve_devices,
-    _parse_ids,
-)
 import run_matrix  # noqa: E402
 from analyze import main as analyze_main  # noqa: E402
+from gpu_autodetect import (  # noqa: E402
+    GPUConfigError,
+    _parse_ids,
+    detect_gpu_count,
+    resolve_devices,
+)
 
 
 def _fake_git_value(root, *args):

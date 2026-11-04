@@ -151,7 +151,11 @@ def test_split_distribution_roughly_matches_fractions():
 
     counts = Counter(
         hashing.assign_split(
-            hashing.split_unit(hashing.split_digest("moe-feedback-data-split-v1", FAKE_COMMIT, f"dist-{i:04d}")),
+            hashing.split_unit(
+                hashing.split_digest(
+                    "moe-feedback-data-split-v1", FAKE_COMMIT, f"dist-{i:04d}"
+                )
+            ),
             0.98,
             0.99,
         )
