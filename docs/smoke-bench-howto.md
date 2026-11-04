@@ -135,3 +135,47 @@ Rules:
 - **Model dims stay the smoke profile's** (2 layers, hidden 128,
   seq 128, matching smoke.yaml). Smoke vocab is 850, not a paper
   vocab; paper dims with smoke data are not offered.
+
+## 5. Full Colab run, start to finish (the training run itself)
+
+This box has no GPU hardware (no NVIDIA device, no driver), so
+the training step cannot run here — Megatron itself refuses with
+"Megatron requires CUDA." The training step runs in Colab, on a
+GPU runtime, with the exact commands below. The smoke code
+(Phases 1–4 + the `--train-data-path` fix) is not on origin yet,
+so the Colab clone needs the patch file first; once those commits
+are pushed, skip the patch step.
+
+```sh
+# Runtime > Change runtime type > T4 GPU.
+git clone https://github.com/Luke23-45/expert-winner.git
+cd expert-winner
+# Upload smoke-datamodule.patch to the Colab files, then:
+git apply smoke-datamodule.patch
+pip install -e . -q
+git clone https://github.com/NVIDIA/Megatron-LM.git
+cd Megatron-LM && git checkout 62c063f2b731b57b1c2031b2b4f4c6a769271ccb && cd ..
+# One-command CPU gate inside Colab (same as §1–§2, proves the
+# data path before any GPU time):
+python -m moe_bench.cli data smoke-run --data-root ./data
+# The training run (GPU auto-detection: 1 GPU -> nproc 1).
+# --execute applies the Megatron compat patch itself; the checkout
+# must be clean at the pinned SHA first, which the clone above is.
+python experiments/megatron_feedback/run_matrix.py \
+  --megatron-root ./Megatron-LM \
+  --output-root ./runs/smoke_gpu1 \
+  --profile smoke --data-mode real --dataset smoke \
+  --data-root ./data --execute
+# Analyze the completed runs (validation loss + violations):
+python experiments/megatron_feedback/analyze.py ./runs/smoke_gpu1
+```
+
+What "training" looks like: torchrun prints iteration lines and
+`validation loss at iteration N on validation set ... lm loss
+value: X` lines (those are what `analyze.py` parses; exit 0 with
+no violations is the wiring pass). `--steps` defaults to the
+smoke profile's 20; pass `--steps 2` for a first quick proof.
+This run trains on smoke token ids (WordLevel vocab 850) — it
+proves the smoke prefix + tokenizer dir actually train under
+Megatron. It is not paper evidence and must never be quoted as a
+routing result.
