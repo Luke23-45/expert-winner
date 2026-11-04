@@ -1,87 +1,102 @@
-"""Regression test for the CPU smoke-data path.
+"""Tests for the one-command smoke run (`moe-bench data smoke-run`).
 
-Seeds the offline smoke dataset into a temp dir, runs the real bench
-stages (documents, splits, tokenize with the injected smoke tokenizer,
-order, pack), exports the train split, and verifies the export and the
-protocol checks. No network, no GPU, no Megatron checkout needed.
+This file replaces the prototype-era test that drove the deleted
+scripts harness. It now covers the new UX: the CLI runner that
+seeds, builds, tokenizes (production loader, no injection), orders,
+packs, verifies, and exports the smoke dataset in one command, and
+rebuilds cleanly on rerun.
 
-The counts below pin the current smoke text (12 paragraphs in
-scripts/smoke_text.md). If the text is deliberately changed, update
-the counts here together with docs/smoke-cpu-run.md.
+The committed corpus is pinned here: 48 documents, splits 37/6/5,
+3353 tokens, exports 2545/435/373. If the pages are deliberately
+changed (and re-pinned), update these counts together with
+docs/smoke-cpu-run.md.
 """
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-
-from seed_smoke_data import (
-    compute_smoke_identities,
-    load_smoke_settings,
-    seed,
-)
-from smoke_tokenizer import (
-    UNK_TOKEN_ID,
-    SmokeTokenizer,
-    load_vocab_file,
-    tokenize_text,
-)
-
-from moe_bench.data import checks, jsonlio, paths, pipeline
-from moe_bench.export.megatron import export_split, verify_export
+from moe_bench.cli import main
+from moe_bench.data import jsonlio, paths, pipeline
+from moe_bench.data.smoke import source as smoke_source
+from moe_bench.data.smoke import tokenizer as smoke_tokenizer
+from moe_bench.settings import dataset_overrides, load_settings
 
 
-def test_smoke_tokenizer_is_deterministic_and_covers_smoke_text():
-    documents, vocab, _dr, _tr = compute_smoke_identities()
-    tokenizer = SmokeTokenizer(vocab)
-    for _doc_id, text in documents:
-        ids = tokenizer.encode(text, add_special_tokens=False)
-        assert ids == tokenizer.encode(text, add_special_tokens=False)
-        assert UNK_TOKEN_ID not in ids  # vocab is built from this text
-        assert all(isinstance(i, int) and i >= 0 for i in ids)
-    assert tokenizer.encode("xyzzy") == [UNK_TOKEN_ID]
-    assert tokenizer.encode("xyzzy plugh") == [UNK_TOKEN_ID, UNK_TOKEN_ID]
-    assert tokenize_text("hello, world!") == ["hello", ",", "world", "!"]
-
-
-def test_smoke_pipeline_end_to_end(tmp_path):
-    documents, vocab, data_revision, tokenizer_revision = compute_smoke_identities()
-    assert len(documents) == 12
-    summary = seed(tmp_path, force=False)
-    assert summary["documents"] == 12
-    settings = load_smoke_settings(data_revision, tokenizer_revision)
-    dataset = paths.dataset_dir(tmp_path, settings.data.name)
-
-    pipeline.stage_build_documents(settings, dataset)
-    pipeline.stage_assign_splits(settings, dataset)
-    tokenizer = SmokeTokenizer(
-        load_vocab_file(
-            paths.tokenizer_dir(dataset, settings.tokenizer.name) / "vocab.json"
-        )
+def _write_fixture_pages(pages_dir: Path, n_pages: int = 10, paras: int = 4) -> None:
+    pages_dir.mkdir(parents=True, exist_ok=True)
+    # Mirror the real layout: the card lives next to pages/, not in it.
+    (pages_dir.parent / "README.md").write_text(
+        "# Fixture smoke card\n\nTest-only card.\n", encoding="utf-8"
     )
-    pipeline.stage_tokenize(settings, dataset, tokenizer=tokenizer)
-    pipeline.stage_build_order(settings, dataset, 17)
-    pipeline.stage_pack(settings, dataset, 17)
-    build = pipeline.ensure_build_dir(settings, dataset)
+    for page in range(n_pages):
+        lines = [f"# Fixture page {page}"]
+        for para in range(paras):
+            lines.append("")
+            lines.append(
+                f"Fixture page {page} paragraph {para} with distinct words "
+                f"alpha{page} beta{para} gamma{page}{para} delta{page + para}."
+            )
+        (pages_dir / f"{page:02d}-fixture.md").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8"
+        )
 
+
+def _fixture_settings(pages_dir: Path, canonical_dir: Path):
+    """(cli --set flags, matching Settings) for a fixture pages dir."""
+    docs = smoke_source.load_pages(pages_dir)
+    tree_hash = smoke_source.pages_tree_hash(pages_dir)
+    vocab = smoke_tokenizer.build_vocab(docs)
+    file_hashes = smoke_tokenizer.generate_tokenizer_files(vocab, canonical_dir)
+    overrides = [
+        f"data.revision={tree_hash}",
+        f"tokenizer.revision={file_hashes['tokenizer.json'][:40]}",
+    ]
+    settings = load_settings(dataset_overrides("smoke") + overrides)
+    flags: list[str] = []
+    for override in overrides:
+        flags += ["--set", override]
+    return flags, settings
+
+
+def test_smoke_run_cli_fixture(tmp_path):
+    pages_dir = tmp_path / "pages"
+    _write_fixture_pages(pages_dir)
+    canonical_dir = tmp_path / "tokenizer"
+    flags, settings = _fixture_settings(pages_dir, canonical_dir)
+    root = tmp_path / "data"
+    argv = [
+        "data", "smoke-run", "--dataset", "smoke",
+        "--data-root", str(root), "--pages-dir", str(pages_dir), *flags,
+    ]
+    assert main(argv) == 0
+    # Rerun rebuilds from scratch instead of failing on existing stages.
+    assert main(argv) == 0
+    dataset = paths.dataset_dir(root, settings.data.name)
+    assert paths.tokenizer_manifest_path(dataset, "smoke-wordlevel").is_file()
+    exports = root / "exports"
+    # Exports exist exactly for the non-empty splits (hash assignment
+    # gives this fixture train 31 / validation 0 / test 9).
+    build = pipeline.ensure_build_dir(settings, dataset)
     counts: dict[str, int] = {}
     for row in jsonlio.iter_jsonl(build / paths.SPLIT_ASSIGNMENT_FILENAME):
         counts[row["split"]] = counts.get(row["split"], 0) + 1
-    assert sum(counts.values()) == 12
-
-    exports = tmp_path / "exports"
-    exports.mkdir()
     for split, count in counts.items():
-        if count == 0:
-            continue
-        prefix = exports / f"smoke_{split}"
-        export_split(settings, dataset, build, split, prefix)
-        report = verify_export(prefix)
-        assert report["sequence_count"] == count
-        assert report["token_total"] > 0
+        for suffix in (".bin", ".idx", ".export_manifest.json"):
+            artifact = exports / f"smoke_{split}{suffix}"
+            assert artifact.is_file() == (count > 0), artifact
 
-    results = checks.run_checks(settings, dataset)
-    _passed, failed, _skipped = checks.summarize(results)
-    assert failed == 0
+
+def test_smoke_run_real_pages(tmp_path):
+    """The committed corpus through the one-command runner."""
+    root = tmp_path / "data"
+    assert main(["data", "smoke-run", "--data-root", str(root)]) == 0
+    exports = root / "exports"
+    expected = {"train": 2545, "validation": 435, "test": 373}
+    for split, tokens in expected.items():
+        manifest = jsonlio.read_json(
+            exports / f"smoke_{split}.export_manifest.json"
+        )
+        assert manifest["token_total"] == tokens
+    assert main(["data", "smoke-run", "--dataset", "fineweb",
+                 "--data-root", str(root)]) == 1

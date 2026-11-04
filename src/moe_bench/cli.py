@@ -122,6 +122,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_args(seed_smoke)
 
+    smoke_run = data_sub.add_parser(
+        "smoke-run",
+        help="one-command CPU gate for the smoke dataset: seed, build, "
+        "tokenize, order, pack, verify, export (always rebuilds from "
+        "scratch; the dataset is tiny)",
+    )
+    smoke_run.add_argument(
+        "--pages-dir",
+        default=None,
+        help="smoke pages directory (default: auto-found smoke_data/pages)",
+    )
+    smoke_run.add_argument(
+        "--seed", type=int, default=17, help="order/pack seed (default 17)"
+    )
+    smoke_run.add_argument(
+        "--export-dir",
+        default=None,
+        help="export directory (default: <data-root>/exports)",
+    )
+    _add_common_args(smoke_run)
+
     build_documents = data_sub.add_parser(
         "build-documents", help="IDs, canonical text, dedup"
     )
@@ -708,6 +729,78 @@ def _dispatch(args: argparse.Namespace) -> int:
         )
         print(f"  data revision: {summary['data_revision']}")
         print(f"  tokenizer revision: {summary['tokenizer_revision']}")
+        return 0
+    if command == "smoke-run":
+        # The one-command CPU gate for the smoke dataset. The leaf
+        # implies smoke (like seed-smoke) and always rebuilds from
+        # scratch: the dataset is tiny, so rebuilding is cheaper than
+        # reasoning about stale stages. Bench plan / preflight /
+        # training are separate steps (see docs/smoke-bench-howto.md)
+        # and are printed, not run, here.
+        from pathlib import Path
+
+        from moe_bench.data.smoke import source as smoke_source
+        from moe_bench.export.megatron import export_split, verify_export
+
+        requested = getattr(args, "dataset", None)
+        if requested is not None and requested != "smoke":
+            raise MoebenchError(
+                f"smoke-run only runs the smoke dataset, "
+                f"not --dataset {requested!r}."
+            )
+        pages_dir = smoke_source.find_pages_dir(
+            Path(args.pages_dir) if args.pages_dir else None
+        )
+        settings = load_settings(
+            dataset_overrides("smoke")
+            + list(getattr(args, "set", None) or [])
+        )
+        data_root = paths.resolve_data_root(args.data_root)
+        dataset = paths.dataset_dir(data_root, settings.data.name)
+        summary = smoke_source.seed_dataset(settings, dataset, pages_dir, force=True)
+        pipeline.stage_build_documents(settings, dataset)
+        split_manifest = pipeline.stage_assign_splits(settings, dataset)
+        token_manifest = pipeline.stage_tokenize(settings, dataset)
+        pipeline.stage_build_order(settings, dataset, args.seed)
+        pack_manifest = pipeline.stage_pack(settings, dataset, args.seed)
+        verify_code = _run_verify(
+            settings, dataset, fast=False, allow_incomplete=True
+        )
+        if verify_code != 0:
+            raise MoebenchError("smoke run checks failed; see the report above.")
+        export_dir = (
+            Path(args.export_dir) if args.export_dir else data_root / "exports"
+        )
+        export_dir.mkdir(parents=True, exist_ok=True)
+        build = pipeline.ensure_build_dir(settings, dataset)
+        exported: dict[str, dict] = {}
+        for split, count in sorted(split_manifest.counts.items()):
+            if count == 0:
+                continue
+            prefix = export_dir / f"smoke_{split}"
+            for suffix in (".bin", ".idx", ".export_manifest.json"):
+                stale = Path(str(prefix) + suffix)
+                if stale.exists():
+                    stale.unlink()
+            export_split(settings, dataset, build, split, prefix)
+            exported[split] = verify_export(prefix)
+        print(
+            f"smoke run complete: {summary['documents']} documents, "
+            f"splits {dict(split_manifest.counts)}, "
+            f"{token_manifest.total_tokens} tokens, "
+            f"{pack_manifest.num_samples} packed rows (seed {args.seed})"
+        )
+        for split, report in sorted(exported.items()):
+            print(
+                f"  exported {split}: {report['sequence_count']} sequences, "
+                f"{report['token_total']} tokens"
+            )
+        print("next: bench plan + preflight + training (docs/smoke-bench-howto.md):")
+        print(
+            "  moe-bench bench plan --dataset smoke --data-root "
+            f"{data_root} --out plan-smoke.json --seeds {args.seed} "
+            "--capacities disabled,slack_125,nominal_100"
+        )
         return 0
     settings = _settings_for_data_command(args)
     dataset = paths.dataset_dir(

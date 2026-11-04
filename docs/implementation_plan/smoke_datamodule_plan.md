@@ -113,21 +113,18 @@ One dataset, hard-selected by config defaults, with no named choice:
 
 ### 1.3 The prototype (what this plan replaces)
 
-Commit `2af3d75` added a scripts-level smoke harness: `scripts/
-smoke_text.md` (one file, 12 paragraphs), `smoke_common.py`,
-`smoke_tokenizer.py` (custom word-level encoder),
-`seed_smoke_data.py` (writes manifests directly into a separate
-`data-smoke/` root with `--set` overrides), `smoke_cpu_run.py`
-(calls pipeline stages with an injected tokenizer),
-`docs/smoke-cpu-run.md`, `tests/test_smoke_cpu_pipeline.py`.
-It proved the pipeline runs on CPU (12 docs, export 12 sequences /
-1030 tokens, checks 8 passed / 0 failed / 1 skipped), but it is not
-a datamodule: selection is a script + overrides, tokenization bypasses
-the CLI `tokenize` leaf via injection, the tokenizer manifest records
-`library="transformers"` only because the schema requires it (the
-version string carries the disclaimer), and the smoke token ids can
-never go near Megatron. Phase 4 retires it once the real module
-reaches parity. Until then it keeps working untouched.
+Commit `2af3d75` added a scripts-level smoke harness: an authored
+two-page corpus, a custom word-level encoder, a seeder writing
+manifests directly into a separate smoke root with `--set`
+overrides, and a runner calling pipeline stages with an injected
+tokenizer. It proved the pipeline runs on CPU (12 docs, export
+12 sequences / 1030 tokens, checks 8 passed / 0 failed / 1
+skipped), but it is not a datamodule: selection is a script +
+overrides, tokenization bypasses the production tokenizer loader,
+and the corpus is not a committed dataset. **Phase 4 retired it:**
+the harness files and the separate smoke root are deleted, and
+the one-command CPU gate is now `moe-bench data smoke-run`
+(§7); the prototype's test file was rewritten to the new runner.
 
 ## 2. Design principles
 
@@ -166,7 +163,7 @@ reaches parity. Until then it keeps working untouched.
   layout grammar (`source/`, `raw/`, `tokenizer/`, `builds/`).
   Same root as FineWeb (`./data` by default), different dataset
   name: `./data/fineweb_10bt` vs `./data/smoke`, side by side.
-  (The prototype's separate `data-smoke/` root is retired; one root
+  (The prototype's separate smoke root is retired; one root
   with dataset-name selection is the mirror.)
 - Why not build inside `smoke_data/`? The shared stages assume the
   `paths.py` grammar rooted at a dataset directory. Building inside
@@ -563,13 +560,24 @@ prefix, and the builder fixture now mirrors the real export
 layout.
 
 **Phase 4 — Migration (retire the prototype).**
-Delete `scripts/smoke_*.py`, `scripts/smoke_text.md`,
-`data-smoke/` (ignored dir, removed from disk), rewrite
-`docs/smoke-cpu-run.md` to the new UX, rewrite
+Delete the prototype harness and its separate smoke root,
+rewrite `docs/smoke-cpu-run.md` to the new UX, rewrite
 `tests/test_smoke_cpu_pipeline.py` to the new module imports,
 update `MEMORY.md`. Gate: no references to the old scripts
 anywhere; suite green; the one-command smoke run is documented
 against the new UX.
+
+Phase 4 as built (2026-11-04): the prototype harness and its
+separate root are deleted, the ignore entry is gone, and the
+one-command CPU gate is `moe-bench data smoke-run` — a data leaf
+that seeds (always rebuilds from scratch), builds, tokenizes with
+the production loader, orders, packs, verifies, and exports, then
+prints the bench plan / preflight / training commands instead of
+running them. The old test file now tests that runner (fixture
+corpus + committed corpus, rebuild idempotency, fineweb refusal).
+`docs/smoke-cpu-run.md` is rewritten to this UX; bench and
+training steps live in `docs/smoke-bench-howto.md`, which
+`smoke-run` points to.
 
 **Phase 5 — Optional GPU smoke training (costed, separate approval).**
 Colab: `--profile smoke --data-mode real --dataset smoke`, a few
