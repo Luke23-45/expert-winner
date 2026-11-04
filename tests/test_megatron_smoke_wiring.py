@@ -244,20 +244,34 @@ class TestAnalyzerPrecondition:
 # 4. End-to-end wiring: real launcher -> real analyzer (no GPU)
 # ---------------------------------------------------------------------------
 class TestEndToEnd:
-    """The training process is the ONLY stubbed piece: subprocess.run
-    returns success without executing anything. Everything else — cell
-    generation, run-dir layout, manifests, command.txt, the analyzer's
-    parsing and checks — runs for real. Each run dir is then completed
-    with the telemetry rows and validation lines a real run would produce.
+    """The training process is stubbed, along with the environment
+    boundary: subprocess.run (training itself), git_value (SHA guard),
+    ensure_megatron_compat_patch, preflight_dataset_helper, and the torch
+    module (GPU count). Everything else — cell generation, run-dir
+    layout, manifests, command.txt, the analyzer's parsing and checks —
+    runs for real, and the prep stubs RECORD invocation: the success
+    tests assert patch and dataset-helper were each called exactly once,
+    so a silent skip of those steps would fail instead of passing
+    unnoticed. Each run dir is then completed with the telemetry rows
+    and validation lines a real run would produce.
     """
 
     def _execute_smoke(self, tmp_path, monkeypatch, steps, returncode=0):
         fake_megatron = _fake_megatron_root(tmp_path)
         out_root = tmp_path / "smoke_gpu1"
         monkeypatch.setattr(run_matrix, "git_value", _fake_git_value)
-        monkeypatch.setattr(run_matrix, "ensure_megatron_compat_patch",
-                            lambda root: "0" * 64)
-        monkeypatch.setattr(run_matrix, "preflight_dataset_helper", lambda root: None)
+        prep_calls = {"patch": 0, "dataset_helper": 0}
+
+        def fake_patch(root):
+            prep_calls["patch"] += 1
+            return "0" * 64
+
+        def fake_dataset_helper(root):
+            prep_calls["dataset_helper"] += 1
+            return None
+
+        monkeypatch.setattr(run_matrix, "ensure_megatron_compat_patch", fake_patch)
+        monkeypatch.setattr(run_matrix, "preflight_dataset_helper", fake_dataset_helper)
         monkeypatch.setattr(
             run_matrix.subprocess, "run",
             lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, returncode,
@@ -270,7 +284,7 @@ class TestEndToEnd:
         with mock.patch.dict(os.environ, {}, clear=False):
             with mock.patch.dict(sys.modules, {"torch": _torch_mock(1)}):
                 with mock.patch.object(sys, "argv", argv):
-                    return run_matrix.main(), out_root
+                    return run_matrix.main(), out_root, prep_calls
 
     def _complete_and_analyze(self, out_root, steps):
         requested = [2, 2, 0, 2, 1, 1, 0, 0]  # 8 experts, sum 8
@@ -297,8 +311,9 @@ class TestEndToEnd:
         return rc, checks
 
     def test_full_flow_succeeds(self, tmp_path, monkeypatch):
-        rc, out_root = self._execute_smoke(tmp_path, monkeypatch, steps=20)
+        rc, out_root, prep_calls = self._execute_smoke(tmp_path, monkeypatch, steps=20)
         assert rc == 0
+        assert prep_calls == {"patch": 1, "dataset_helper": 1}
         run_dirs = [d for d in sorted(out_root.iterdir()) if d.is_dir()]
         assert len(run_dirs) == 4
         for run_dir in run_dirs:
@@ -334,8 +349,9 @@ class TestEndToEnd:
         for steps in (1, 20):
             sub = tmp_path / f"run_{steps}"
             sub.mkdir()
-            rc, out_root = self._execute_smoke(sub, monkeypatch, steps=steps)
+            rc, out_root, prep_calls = self._execute_smoke(sub, monkeypatch, steps=steps)
             assert rc == 0
+            assert prep_calls == {"patch": 1, "dataset_helper": 1}
             arc, checks = self._complete_and_analyze(out_root, steps=steps)
             assert arc == 0, checks["violations"]
 
