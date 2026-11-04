@@ -11,7 +11,7 @@ import math
 import numpy as np
 import pytest
 
-from test_phase1_h3_math import (
+from tests.test_phase1_h3_math import (
     admitted_and_cost, request_vectors, proj_g, P0,
     C, E_S, C_SINK, M_LOW, M_MARGIN, GAMMA, T_BATCH, CAP,
 )
@@ -124,23 +124,23 @@ class TestTopKThresholds:
     def test_flip_at_m(self):  # 81
         # L_1 token: scores (m-x, -M-y, 0). At x=m, y=0: (0, -M, 0).
         # Tie between expert 1 and 3 -> lower index (0) wins.
-        from test_phase1_h3_math import winning_expert
+        from tests.test_phase1_h3_math import winning_expert
         assert winning_expert([0.0, -M_MARGIN, 0.0]) == 0
 
     def test_flip_beyond_m(self):  # 82
         # x slightly > m: expert 3 wins for L_1
-        from test_phase1_h3_math import winning_expert
+        from tests.test_phase1_h3_math import winning_expert
         assert winning_expert([-0.1, -M_MARGIN, 0.0]) == 2
 
     def test_high_margin_needs_M(self):  # 83
         # H_1: (M-x, -M-y, 0). Needs x > M to deflect.
-        from test_phase1_h3_math import winning_expert
+        from tests.test_phase1_h3_math import winning_expert
         assert winning_expert([0.1, -M_MARGIN, 0.0]) == 0  # x just below M
         assert winning_expert([-0.1, -M_MARGIN, 0.0]) == 2  # x just above M
 
     def test_k1_single_winner(self):  # 84
         # K=1: exactly one expert per token
-        from test_phase1_h3_math import score_cells
+        from tests.test_phase1_h3_math import score_cells
         for x, y in [(0, 0), (2, 1), (-3, 2)]:
             d = score_cells(float(x), float(y))
             assert all(0 <= v <= 2 for v in d)

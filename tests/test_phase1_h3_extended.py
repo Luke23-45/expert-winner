@@ -14,7 +14,7 @@ import math
 import numpy as np
 import pytest
 
-from test_phase1_h3_math import (
+from tests.test_phase1_h3_math import (
     winning_expert, score_cells, request_vectors, admitted_and_cost,
     proj_g, P0,
 )
@@ -117,7 +117,7 @@ class TestVariedParams:
 
     def test_cost_equals_unadmitted(self):  # 33
         # c_i = sum(R^i - A^i) by definition
-        from test_phase1_h3_math import request_vectors, CAP
+        from tests.test_phase1_h3_math import request_vectors, CAP
         x, y = 1.5, -0.5
         R1, R2 = request_vectors(x, y)
         A1, c1, A2, c2 = admitted_and_cost(x, y)
@@ -279,7 +279,7 @@ class TestBellmanExact:
 
     def test_requested_identifies(self):  # 53
         # R^1 != R^2 at origin, so requested learns immediately
-        from test_phase1_h3_math import request_vectors
+        from tests.test_phase1_h3_math import request_vectors
         R1, R2 = request_vectors(0.0, 0.0)
         assert not np.allclose(R1, R2)
 
