@@ -145,16 +145,14 @@ This box has no GPU hardware (no NVIDIA device, no driver), so
 the training step cannot run here — Megatron itself refuses with
 "Megatron requires CUDA." The training step runs in Colab, on a
 GPU runtime, with the exact commands below. The smoke code
-(Phases 1–4 + the `--train-data-path` fix) is not on origin yet,
-so the Colab clone needs the patch file first; once those commits
-are pushed, skip the patch step.
+(Phases 1–4 + the `--train-data-path` fix + the audit fixes) is
+on origin main (`73ed4cd`, pushed 2026-11-04), so the Colab
+clone needs no patch file.
 
 ```sh
 # Runtime > Change runtime type > T4 GPU.
 git clone https://github.com/Luke23-45/expert-winner.git
 cd expert-winner
-# Upload smoke-datamodule.patch to the Colab files, then:
-git apply smoke-datamodule.patch
 pip install -e . -q
 git clone https://github.com/NVIDIA/Megatron-LM.git
 cd Megatron-LM && git checkout 62c063f2b731b57b1c2031b2b4f4c6a769271ccb && cd ..
