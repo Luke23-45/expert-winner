@@ -159,6 +159,12 @@ cd Megatron-LM && git checkout 62c063f2b731b57b1c2031b2b4f4c6a769271ccb && cd ..
 # One-command CPU gate inside Colab (same as §1–§2, proves the
 # data path before any GPU time):
 python -m moe_bench.cli data smoke-run --data-root ./data
+# Build Megatron's dataset helper extension (helpers.py imports
+# helpers_cpp with no fallback; without this the run dies at
+# dataset build with an ImportError):
+pip install pybind11 -q
+apt-get update -qq && apt-get install -y build-essential python3-dev
+(cd ../Megatron-LM/megatron/core/datasets && c++ -O3 -Wall -shared -std=c++17 -fPIC $(python3 -m pybind11 --includes) helpers.cpp -o helpers_cpp$(python3-config --extension-suffix))
 # The training run (GPU auto-detection: 1 GPU -> nproc 1).
 # --execute applies the Megatron compat patch itself; the checkout
 # must be clean at the pinned SHA first, which the clone above is.
