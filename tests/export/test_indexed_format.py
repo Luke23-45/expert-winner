@@ -32,7 +32,9 @@ def test_golden_header_bytes(tmp_path):
     assert struct.unpack_from("<Q", raw, 9)[0] == 1
     assert struct.unpack_from("<B", raw, 17)[0] == TOKEN_DTYPE_CODE == 4
     assert struct.unpack_from("<Q", raw, 18)[0] == 3  # sequence count
-    assert struct.unpack_from("<Q", raw, 26)[0] == 3  # document count
+    # Megatron stores len(document_indices) here (documents + 1), not the
+    # document count; its reader reads exactly this many int64 entries.
+    assert struct.unpack_from("<Q", raw, 26)[0] == 4  # document-indices length
     # int32 lengths then int64 pointers then int64 document indices.
     assert raw[34:46] == lengths.astype("<i4").tobytes()
     pointers = np.cumsum(np.concatenate([[0], lengths[:-1]]), dtype=np.int64) * 4
@@ -175,3 +177,23 @@ def test_dtype_code_round_trips_and_unknown_rejected(tmp_path):
     with pytest.raises(KeyError):
         write_index(tmp_path / "bad.idx", np.asarray([1], dtype=np.int64),
                     dtype_code=99, document_indices=np.array([0, 1]))
+
+
+def test_header_field_matches_megatron_reader_convention(tmp_path):
+    """Regression: Megatron's _IndexReader reads exactly the header field's
+    worth of int64 document indices, and its writer stores
+    len(document_indices) there. Writing the document count instead made
+    Megatron read one entry short, so document_indices[-1] was
+    sequence_count - 1 and IndexedDataset.__init__ asserted (Colab T4,
+    2026-12-08: 37 sequences vs 36)."""
+    path, lengths, docs = _write_simple(tmp_path)
+    raw = path.read_bytes()
+    header_field = struct.unpack_from("<Q", raw, 26)[0]
+    assert header_field == len(docs) == 4  # documents + 1, not documents
+    # Parse exactly as Megatron's _IndexReader does: sequence lengths,
+    # pointers, then `header_field` int64 document indices.
+    seq_count = struct.unpack_from("<Q", raw, 18)[0]
+    offset = 34 + seq_count * 4 + seq_count * 8
+    meg_docs = np.frombuffer(raw, dtype="<i8", count=header_field, offset=offset)
+    assert meg_docs.tolist() == docs.tolist()
+    assert int(meg_docs[-1]) == seq_count

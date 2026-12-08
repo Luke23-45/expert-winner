@@ -9,7 +9,12 @@ The `.idx` layout below is transcribed from Megatron-LM's
 3. dtype code: ``struct.pack("<B", code)`` with the table
    ``1=uint8 2=int8 3=int16 4=int32 5=int64 6=float64 7=float32 8=uint16``
 4. sequence count: ``struct.pack("<Q", n)``
-5. document count: ``struct.pack("<Q", m)``
+5. document-indices length: ``struct.pack("<Q", m + 1)`` where m is the
+   document count — Megatron's writer stores ``len(document_indices)``
+   (the array length) here, and its reader reads exactly that many
+   int64 entries. Storing m instead is an off-by-one: Megatron reads
+   one entry short and ``document_indices[-1]`` comes back as
+   ``sequence_count - 1``.
 
 (1-5 total 34 bytes, then the arrays)
 
@@ -17,7 +22,7 @@ The `.idx` layout below is transcribed from Megatron-LM's
 7. sequence pointers: ``int64[sequence_count]`` — BYTE offsets into the
    companion `.bin`, cumulative ``length * itemsize`` (written explicitly;
    the reader does not recompute them)
-8. document indices: ``int64[document_count + 1]`` — starts at 0, ends at
+8. document indices: ``int64[header field]`` — starts at 0, ends at
    sequence_count
 9. multimodal sequence modes (``int8``) — written only by multimodal
    builders; this module never writes them
@@ -25,13 +30,15 @@ The `.idx` layout below is transcribed from Megatron-LM's
 The `.bin` file is raw tokens in the header's dtype. Token data is written
 as int32 (code 4); the export refuses vocabularies that do not fit.
 
-Provenance caveat, recorded deliberately: this transcription is from the
-Megatron-LM source reviewed at implementation time; the pinned checkout
-(``62c063f2b731b57b1c2031b2b4f4c6a769271ccb``) is the scientific authority
-and MUST be byte-verified at Track B's Gate 1 — load the exported prefix
-with the pinned Megatron's own ``MMapIndexedDataset`` and compare against
-this module's :func:`read_index` on the training machine before any
-treatment run consumes the prefix.
+Provenance note: this transcription was byte-verified against the pinned
+checkout (``62c063f2b731b57b1c2031b2b4f4c6a769271ccb``) on 2026-12-08.
+That check caught an off-by-one: the header field is the length of the
+document_indices array (documents + 1), not the document count — the
+first transcription stored the document count, so the pinned Megatron's
+reader read one entry short and ``IndexedDataset`` asserted
+``sequence_lengths.shape[0] == document_indices[-1]`` (37 vs 36 on the
+smoke train prefix, Colab T4). The writer and reader here now store and
+parse the field as the array length, matching Megatron's own writer.
 """
 
 from __future__ import annotations
@@ -111,7 +118,7 @@ def write_index(
     """
     lengths = np.asarray(sequence_lengths, dtype=np.int64)
     if lengths.ndim != 1 or lengths.size < 1:
-        raise ExportError(f"sequence lengths must be a nonempty 1-D array.")
+        raise ExportError("sequence lengths must be a nonempty 1-D array.")
     if (lengths < 0).any():
         raise ExportError("sequence lengths must be nonnegative.")
     if lengths.size and lengths.max() >= 2**31:
@@ -140,7 +147,10 @@ def write_index(
         handle.write(struct.pack("<Q", FORMAT_VERSION))
         handle.write(struct.pack("<B", dtype_code))
         handle.write(struct.pack("<Q", lengths.size))
-        handle.write(struct.pack("<Q", docs.size - 1))
+        # Megatron's writer stores len(document_indices) (documents + 1),
+        # and its reader reads exactly that many entries. Storing the
+        # document count here made Megatron read one entry short.
+        handle.write(struct.pack("<Q", docs.size))
         handle.write(lengths.astype(np.int32, copy=False).tobytes(order="C"))
         handle.write(pointers.astype(np.int64, copy=False).tobytes(order="C"))
         handle.write(docs.astype(np.int64, copy=False).tobytes(order="C"))
@@ -168,7 +178,6 @@ def read_index(idx_path: Path) -> IndexMeta:
     monotonicity) so a malformed or truncated index fails closed here
     instead of inside a training run.
     """
-    import os
 
     raw = Path(idx_path).read_bytes()
     if raw[: len(INDEX_HEADER)] != INDEX_HEADER:
@@ -184,12 +193,20 @@ def read_index(idx_path: Path) -> IndexMeta:
     offset += 1
     (sequence_count,) = struct.unpack_from("<Q", raw, offset)
     offset += 8
-    (document_count,) = struct.unpack_from("<Q", raw, offset)
+    # Megatron's header field is the length of the document_indices array
+    # (documents + 1), not the document count: its writer stores
+    # len(document_indices) and its reader reads exactly that many entries.
+    (doc_array_len,) = struct.unpack_from("<Q", raw, offset)
     offset += 8
+    if doc_array_len < 2:
+        raise ExportError(
+            f"{idx_path}: document-indices length {doc_array_len} is too small."
+        )
+    document_count = doc_array_len - 1
 
     lengths_bytes = sequence_count * 4
     pointers_bytes = sequence_count * 8
-    docs_bytes = (document_count + 1) * 8
+    docs_bytes = doc_array_len * 8
     expected_size = offset + lengths_bytes + pointers_bytes + docs_bytes
     if len(raw) != expected_size:
         raise ExportError(
@@ -202,7 +219,7 @@ def read_index(idx_path: Path) -> IndexMeta:
     offset += lengths_bytes
     pointers = np.frombuffer(raw, dtype="<i8", count=sequence_count, offset=offset)
     offset += pointers_bytes
-    docs = np.frombuffer(raw, dtype="<i8", count=document_count + 1, offset=offset)
+    docs = np.frombuffer(raw, dtype="<i8", count=doc_array_len, offset=offset)
 
     if (lengths < 0).any():
         raise ExportError(f"{idx_path}: negative sequence lengths.")
