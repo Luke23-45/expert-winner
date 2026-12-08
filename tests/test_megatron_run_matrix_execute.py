@@ -211,3 +211,39 @@ def test_paper_profile_requires_steps_and_fingerprint(tmp_path, monkeypatch):
     ])
     with pytest.raises(SystemExit, match="Set --steps explicitly"):
         run_matrix.main()
+
+
+def test_relative_output_root_is_resolved_for_workers(tmp_path, monkeypatch):
+    """A relative --output-root must not redirect worker-visible paths.
+
+    The torchrun workers run with cwd=megatron_root, so a relative
+    MOE_FEEDBACK_OUTPUT would land the telemetry under the Megatron tree
+    instead of the run directory (2026-12-08: telemetry was found under
+    /content/Megatron-LM/runs/ while analyze.py read the run dir and saw
+    zero rows). Resolving the output root makes every worker-visible path
+    absolute.
+    """
+    megatron = _setup_megatron(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    envs = []
+
+    def fake_run(command, **kwargs):
+        if "torch.distributed.run" in command:
+            envs.append(kwargs.get("env", {}))
+        return _completed_process()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    rc, _ = _run_main(
+        monkeypatch,
+        ["run_matrix.py", "--megatron-root", str(megatron),
+         "--output-root", "smoke_gpu1", "--profile", "smoke",
+         "--steps", "2", "--execute"],
+        torch_stub=_torch_stub(available=True, count=1),
+    )
+    assert rc == 0
+    assert len(envs) == 4
+    for env in envs:
+        out = env["MOE_FEEDBACK_OUTPUT"]
+        assert Path(out).is_absolute(), out
+        assert out.startswith(str(tmp_path / "smoke_gpu1")), out
+        assert out.endswith("telemetry"), out

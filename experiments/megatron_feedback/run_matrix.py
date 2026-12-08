@@ -473,6 +473,12 @@ def main() -> int:
         # resolved at --execute time.
         args.nproc_per_node = 1
     args.megatron_root = args.megatron_root.resolve()
+    # The torchrun workers run with cwd=megatron_root. A relative output
+    # root would redirect every worker-visible path derived from it
+    # (MOE_FEEDBACK_OUTPUT, checkpoints, dataset cache) into the Megatron
+    # tree instead of the run directory, so analyze.py would see zero
+    # telemetry rows. Resolve it here, like megatron_root and data_root.
+    args.output_root = args.output_root.resolve()
     expected = "62c063f2b731b57b1c2031b2b4f4c6a769271ccb"
     actual = git_value(args.megatron_root, "rev-parse", "HEAD")
     if actual != expected:
