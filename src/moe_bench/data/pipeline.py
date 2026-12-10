@@ -19,13 +19,15 @@ ordering, tokenizer, packing); this module owns the machinery around it:
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import pyarrow.parquet as pq
 
 from moe_bench.data import hashing, jsonlio, paths
 from moe_bench.data.acquire import load_source_files_manifest
+from moe_bench.data.documents import build_documents, load_documents_manifest
 from moe_bench.data.errors import BuildStateError, DataProtocolError
 from moe_bench.data.manifest import (
     DocumentRecord,
@@ -36,12 +38,11 @@ from moe_bench.data.manifest import (
     TokenizedManifest,
     manifest_from_dict,
 )
-from moe_bench.data.documents import build_documents, load_documents_manifest
 from moe_bench.data.ordering import build_order
 from moe_bench.data.packing import pack_split, tokenize_build
-from moe_bench.data.splits import assign_splits
 from moe_bench.data.source import load_source_manifest
-from moe_bench.data.tokenizer import tokenizer_manifest_file_sha256
+from moe_bench.data.splits import assign_splits
+from moe_bench.data.subset import build_documents_from_subset
 from moe_bench.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -188,9 +189,30 @@ def _run_stage(
 # ---------------------------------------------------------------------------
 
 
-def stage_build_documents(settings: Settings, dataset: Path) -> DocumentsManifest:
+def stage_build_documents(
+    settings: Settings,
+    dataset: Path,
+    subset_manifest: str | Path | None = None,
+) -> DocumentsManifest:
+    """Build documents from the full acquisition, or from a verified subset.
+
+    ``subset_manifest`` is the path to a subset's ``subset_manifest.json``
+    (or the subset directory holding it); when given, the subset adapter
+    verifies the subset by SHA-256 and builds from it instead of the raw
+    shards, under the same stage gate and manifest persistence.
+    """
     build = ensure_build_dir(settings, dataset)
-    return _run_stage(build, paths.DOCUMENTS_STAGE, lambda: build_documents(settings, dataset, build))
+    if subset_manifest is not None:
+        return _run_stage(
+            build,
+            paths.DOCUMENTS_STAGE,
+            lambda: build_documents_from_subset(
+                settings, dataset, build, subset_manifest
+            ),
+        )
+    return _run_stage(
+        build, paths.DOCUMENTS_STAGE, lambda: build_documents(settings, dataset, build)
+    )
 
 
 def stage_assign_splits(settings: Settings, dataset: Path) -> SplitManifest:

@@ -26,21 +26,20 @@ Identity rules, implemented verbatim:
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
 
 import pyarrow.parquet as pq
 
 from moe_bench.data import hashing, jsonlio, paths
+from moe_bench.data.acquire import load_source_files_manifest
 from moe_bench.data.errors import DataProtocolError
 from moe_bench.data.manifest import (
     DocumentRecord,
     DocumentsManifest,
-    SourceFilesManifest,
     utc_now_iso,
 )
-from moe_bench.data.acquire import load_source_files_manifest
 from moe_bench.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -119,29 +118,37 @@ def iter_shard_rows(
             row_index += 1
 
 
-def build_documents(
-    settings: Settings, dataset: Path, build: Path
+def build_documents_from_shards(
+    settings: Settings,
+    revision: str,
+    shard_entries: Sequence[tuple[str, Path]],
+    build: Path,
 ) -> DocumentsManifest:
-    """Run the document build inside the (already created) build directory."""
-    acquisition = load_source_files_manifest(settings, dataset)
-    revision = _require_revision(settings)
-    if acquisition.revision != revision:
-        raise DataProtocolError(
-            f"acquisition record revision {acquisition.revision} does not match the "
-            f"pinned data revision {revision}."
-        )
-    raw_directory = paths.raw_dir(dataset)
-    selected_shards = [entry.relative_path for entry in acquisition.entries]
+    """Run the document build over an explicit ordered list of shards.
+
+    ``shard_entries`` is an ordered list of ``(shard_name, shard_path)``
+    pairs; the processing order is the list order and the retained records
+    are sorted by ``(shard position, row_index)``. This is the single
+    implementation of the protocol's document-build rules (section 4/4.1):
+    canonical text, exact normalized-text dedup before the split retaining
+    the lexicographically smallest stable ID, same-ID-different-text
+    integrity failure, fallback IDs, and empty-text skipping. Both the
+    full-pool path (``build_documents``) and the subset path
+    (``moe_bench.data.subset.build_documents_from_subset``) call this
+    function, so the rules cannot drift between them.
+    """
+    selected_shards = [name for name, _ in shard_entries]
 
     retained_by_hash: dict[str, DocumentRecord] = {}
     id_owner: dict[str, str] = {}
     duplicates: list[_DuplicateLogRow] = []
     empty_text_count = 0
 
-    for shard_name in selected_shards:
-        shard_path = raw_directory / shard_name
+    for shard_name, shard_path in shard_entries:
         if not shard_path.is_file():
-            raise DataProtocolError(f"acquired shard missing on disk: {shard_name}")
+            raise DataProtocolError(
+                f"shard missing on disk: {shard_name} ({shard_path})"
+            )
         logger.info("processing shard %s", shard_name)
         for row_index, text, source_id, token_count in iter_shard_rows(
             shard_path,
@@ -279,6 +286,25 @@ def build_documents(
         manifest.fallback_id_count,
     )
     return manifest
+
+
+def build_documents(
+    settings: Settings, dataset: Path, build: Path
+) -> DocumentsManifest:
+    """Run the document build inside the (already created) build directory."""
+    acquisition = load_source_files_manifest(settings, dataset)
+    revision = _require_revision(settings)
+    if acquisition.revision != revision:
+        raise DataProtocolError(
+            f"acquisition record revision {acquisition.revision} does not match the "
+            f"pinned data revision {revision}."
+        )
+    raw_directory = paths.raw_dir(dataset)
+    shard_entries = [
+        (entry.relative_path, raw_directory / entry.relative_path)
+        for entry in acquisition.entries
+    ]
+    return build_documents_from_shards(settings, revision, shard_entries, build)
 
 
 def _require_revision(settings: Settings) -> str:

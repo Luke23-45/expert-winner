@@ -13,10 +13,11 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from typing import Sequence
+from collections.abc import Sequence
 
 from moe_bench import __version__
-from moe_bench.data import acquire, checks, paths, pipeline, source, tokenizer as tokenizer_mod
+from moe_bench.data import acquire, checks, paths, pipeline, source
+from moe_bench.data import tokenizer as tokenizer_mod
 from moe_bench.data.errors import MoebenchError
 from moe_bench.settings import DATASET_GROUPS, Settings, dataset_overrides, load_settings
 
@@ -145,6 +146,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     build_documents = data_sub.add_parser(
         "build-documents", help="IDs, canonical text, dedup"
+    )
+    build_documents.add_argument(
+        "--subset-manifest",
+        default=None,
+        metavar="PATH",
+        help="build documents from a verified FineWeb subset instead of the "
+        "full acquisition: path to the subset's subset_manifest.json (or "
+        "the subset directory holding it). The subset parquet files are "
+        "verified by SHA-256 before any row is read.",
     )
     _add_common_args(build_documents)
 
@@ -423,8 +433,8 @@ def _dispatch_replay(args: argparse.Namespace) -> int:
 def _dispatch_export(args: argparse.Namespace) -> int:
     from pathlib import Path
 
-    from moe_bench.export.megatron import export_split, resolve_build_dir, verify_export
     from moe_bench.data import paths as data_paths
+    from moe_bench.export.megatron import export_split, resolve_build_dir, verify_export
 
     if args.export_command == "megatron":
         settings = _settings_for_data_command(args)
@@ -853,7 +863,11 @@ def _dispatch(args: argparse.Namespace) -> int:
         )
         return 0
     if command == "build-documents":
-        manifest = pipeline.stage_build_documents(settings, dataset)
+        manifest = pipeline.stage_build_documents(
+            settings,
+            dataset,
+            subset_manifest=getattr(args, "subset_manifest", None),
+        )
         print(
             f"documents: {manifest.document_count} retained, "
             f"{manifest.discarded_count} duplicates discarded, "
