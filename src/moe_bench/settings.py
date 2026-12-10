@@ -106,6 +106,11 @@ class TokenizerConfig:
     repo_id: str
     revision: str | None
     files: tuple[str, ...]
+    # EOS token string, declared when the pinned tokenizer's own config does
+    # not expose eos_token_id (GPT-2's tokenizer_config.json is minimal).
+    # None means "derive from the loaded tokenizer"; the EOD policy still
+    # requires a resolvable EOS id at acquire time.
+    eos_token: str | None = None
 
 
 @dataclass(frozen=True)
@@ -164,7 +169,12 @@ def settings_from_config(cfg: Any) -> Settings:
         )
     )
     tokenizer = _tokenizer_section(
-        _section(cfg, "tokenizer", ("name", "repo_id", "revision", "files"))
+        _section(
+            cfg,
+            "tokenizer",
+            ("name", "repo_id", "revision", "files"),
+            optional=("eos_token",),
+        )
     )
     build = _build_section(
         _section(cfg, "build", ("name", "flush_documents", "flush_rows", "dtype"))
@@ -172,15 +182,21 @@ def settings_from_config(cfg: Any) -> Settings:
     return Settings(protocol=protocol, data=data, tokenizer=tokenizer, build=build)
 
 
-def _section(cfg: DictConfig, name: str, expected: Iterable[str]) -> DictConfig:
+def _section(
+    cfg: DictConfig,
+    name: str,
+    expected: Iterable[str],
+    optional: Iterable[str] = (),
+) -> DictConfig:
     if name not in cfg:
         raise ConfigError(f"missing required config section {name!r}.")
     node = cfg[name]
     if not isinstance(node, DictConfig):
         raise ConfigError(f"config section {name!r} must be a mapping.")
     expected_set = set(expected)
+    optional_set = set(optional)
     keys = set(node.keys())
-    unknown = keys - expected_set
+    unknown = keys - expected_set - optional_set
     missing = expected_set - keys
     if unknown:
         raise ConfigError(f"unknown keys in config section {name!r}: {sorted(unknown)}")
@@ -359,7 +375,11 @@ def _tokenizer_section(node: DictConfig) -> TokenizerConfig:
             not item.startswith("/") and ".." not in item.split("/"),
             f"tokenizer file {item!r} must be a relative path without '..'.",
         )
-    return TokenizerConfig(name=name, repo_id=repo_id, revision=revision, files=files)
+    # eos_token is optional: older configs (e.g. smoke-wordlevel) omit it.
+    eos_token = _get_opt_str(node, "eos_token") if "eos_token" in node else None
+    return TokenizerConfig(
+        name=name, repo_id=repo_id, revision=revision, files=files, eos_token=eos_token
+    )
 
 
 def _build_section(node: DictConfig) -> BuildConfig:

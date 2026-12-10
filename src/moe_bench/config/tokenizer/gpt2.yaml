@@ -9,12 +9,25 @@ revision: null
 
 # Tokenizer repository files to acquire and hash. Megatron consumes this
 # directory via --tokenizer-type HuggingFaceTokenizer --tokenizer-model <dir>.
+# NOTE (2026-12-08): special_tokens_map.json was removed from this list.
+# It does not exist in openai-community/gpt2 (404 at the pinned revision
+# and on main); the special tokens live in tokenizer.json /
+# tokenizer_config.json. Megatron's HuggingFaceTokenizer loads tokenizer.json
+# and does not need it. Acquire-tokenizer failed on the missing file before
+# this fix.
 files:
   - tokenizer.json
   - tokenizer_config.json
   - vocab.json
   - merges.txt
-  - special_tokens_map.json
+
+# EOS token string. GPT-2's tokenizer_config.json from the Hub is just
+# {"model_max_length": 1024} and declares no eos_token, so transformers
+# exposes eos_token_id as None even though <|endoftext|> is in the
+# vocabulary (id 50256, a special added token in tokenizer.json).
+# Declared here so acquire-tokenizer can resolve the EOD id from the vocab
+# without modifying the pinned files.
+eos_token: "<|endoftext|>"
 
 # Selection rationale (recorded 2026-10-28):
 # * Non-gated repository: a reproducible pinned acquisition needs no license

@@ -128,6 +128,23 @@ def acquire_tokenizer(
     tokenizer = _load_transformers_tokenizer(tokenizer_directory)
     eos_token_id = getattr(tokenizer, "eos_token_id", None)
     if eos_token_id is None:
+        # Some pinned tokenizer configs do not declare eos_token_id even
+        # though the EOS token is in the vocabulary. GPT-2's
+        # tokenizer_config.json is just {"model_max_length": 1024}; its
+        # tokenizer.json still defines <|endoftext|> (id 50256). Resolve it
+        # from the vocab using the EOS string declared in the tokenizer
+        # config (or the loaded tokenizer's own eos_token), so the pinned
+        # files are left untouched.
+        for candidate in (
+            getattr(tokenizer, "eos_token", None),
+            settings.tokenizer.eos_token,
+        ):
+            if isinstance(candidate, str) and candidate:
+                resolved = tokenizer.convert_tokens_to_ids(candidate)
+                if isinstance(resolved, int):
+                    eos_token_id = resolved
+                    break
+    if eos_token_id is None:
         raise TokenizerError(
             "the pinned tokenizer exposes no eos_token_id; the EOD policy "
             "requires one."
