@@ -1,0 +1,39 @@
+{
+  "data_root": "/content/expert-winner-data",
+  "allow_recursive_lookup": true,
+  "expected_num_shards": 15,
+  "shards": [
+    "000_00000.parquet",
+    "001_00000.parquet",
+    "002_00000.parquet",
+    "003_00000.parquet",
+    "004_00000.parquet",
+    "005_00000.parquet",
+    "006_00000.parquet",
+    "007_00000.parquet",
+    "008_00000.parquet",
+    "009_00000.parquet",
+    "010_00000.parquet",
+    "011_00000.parquet",
+    "012_00000.parquet",
+    "013_00000.parquet",
+    "014_00000.parquet"
+  ],
+  "output_dir": "/content/expert-winner-data/subset_500m",
+  "output_mode": "per_shard",
+  "single_file_name": "fineweb_subset_500m.parquet",
+  "target_total_tokens": 500000000,
+  "strategy": "even_row_groups",
+  "compression": "zstd",
+  "batch_size": 4096,
+  "columns": {
+    "id": "id",
+    "text": "text",
+    "token_count": "token_count",
+    "dump": "dump"
+  },
+  "on_duplicate_id": "error",
+  "overwrite": false,
+  "verify_output": true,
+  "min_free_disk_gb": 3.0
+}
