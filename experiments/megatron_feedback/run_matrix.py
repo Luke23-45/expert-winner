@@ -275,7 +275,35 @@ def run_command(cell: dict, args: argparse.Namespace, out: Path) -> list[str]:
         "--lr-warmup-iters", str(max(1, min(100, cell["steps"] // 10))),
         "--weight-decay", "0.1", "--clip-grad", "1.0", "--deterministic-mode",
         "--moe-token-drop-policy", "probs",
+        # Defaults audit (2026-12-15, pinned Megatron 62c063f): transformer_impl
+        # defaults to transformer_engine (absent/unsupported on T4), and the
+        # legacy store_false flags leave gradient_accumulation_fusion,
+        # masked_softmax_fusion, persist_layer_norm, and bias_dropout_fusion
+        # ON by default despite dataclass False values. The first two require
+        # Apex/CUDA extensions and crash without them. Freeze local impl and
+        # all four fusions off in every profile, not only smoke.
+        "--transformer-impl", "local",
+        "--no-gradient-accumulation-fusion", "--no-masked-softmax-fusion",
+        "--no-persist-layer-norm", "--no-bias-dropout-fusion",
+        "--no-bias-gelu-fusion",
     ]
+    if args.profile != "smoke":
+        # Explicit protocol freezes: values equal current Megatron defaults
+        # (ffn/moe_ffn 3072 via 4*hidden fallback, dropout 0.1/0.1, Adam
+        # 0.9/0.999/1e-8, init std 0.02, learned absolute positions,
+        # allgather dispatcher). Stating them prevents silent drift if
+        # upstream defaults change. lr-decay-iters equals train-iters,
+        # matching the lr_decay_iters=None fallback, so the cosine schedule
+        # is tied to the declared step budget explicitly.
+        command += [
+            "--ffn-hidden-size", "3072", "--moe-ffn-hidden-size", "3072",
+            "--hidden-dropout", "0.1", "--attention-dropout", "0.1",
+            "--init-method-std", "0.02",
+            "--position-embedding-type", "learned_absolute",
+            "--adam-beta1", "0.9", "--adam-beta2", "0.999", "--adam-eps", "1e-8",
+            "--lr-decay-iters", str(cell["steps"]),
+            "--moe-token-dispatcher-type", "allgather",
+        ]
     if args.save_checkpoints:
         command += ["--save", str(out / "checkpoints"), "--save-interval", str(cell["steps"])]
     if args.data_mode == "mock":
@@ -289,12 +317,7 @@ def run_command(cell: dict, args: argparse.Namespace, out: Path) -> list[str]:
         # Expert MLPs receive per_token_scale. The local MLP's fused bias-SwiGLU
         # path only accepts selected activations for that case; disabling the
         # fusion selects Megatron's equivalent eager PyTorch implementation.
-        command += [
-            "--transformer-impl", "local", "--swiglu",
-            "--no-persist-layer-norm", "--no-gradient-accumulation-fusion",
-            "--no-masked-softmax-fusion",
-            "--no-bias-swiglu-fusion", "--no-bias-gelu-fusion",
-        ]
+        command += ["--swiglu", "--no-bias-swiglu-fusion"]
     if cell["feedback"] in {"requested", "admitted", "native_admitted"}:
         command += ["--moe-router-enable-expert-bias", "--moe-router-bias-update-rate", "0.001"]
         command += ["--moe-aux-loss-coeff", "0.0"]

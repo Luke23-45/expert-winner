@@ -148,3 +148,30 @@ def test_eval_interval_and_warmup_clamped(tmp_path):
     argv = run_command(_cell(steps=5), _args(tmp_path), tmp_path / "out")
     assert _flag_value(argv, "--eval-interval") == "5"
     assert _flag_value(argv, "--lr-warmup-iters") == "1"
+
+
+def test_defaults_audit_crash_traps_frozen_both_profiles(tmp_path):
+    # 2026-12-15 defaults audit: transformer_impl defaults to
+    # transformer_engine; legacy store_false flags leave four fusions ON.
+    for profile in ("smoke", "paper"):
+        argv = run_command(_cell(), _args(tmp_path, profile=profile), tmp_path / "out")
+        assert _flag_value(argv, "--transformer-impl") == "local"
+        for flag in ("--no-gradient-accumulation-fusion",
+                     "--no-masked-softmax-fusion",
+                     "--no-persist-layer-norm",
+                     "--no-bias-dropout-fusion",
+                     "--no-bias-gelu-fusion"):
+            assert flag in argv, (profile, flag)
+
+
+def test_paper_protocol_freezes_explicit(tmp_path):
+    argv = run_command(_cell(steps=1000), _args(tmp_path, profile="paper"),
+                       tmp_path / "out")
+    assert _flag_value(argv, "--ffn-hidden-size") == "3072"
+    assert _flag_value(argv, "--moe-ffn-hidden-size") == "3072"
+    assert _flag_value(argv, "--hidden-dropout") == "0.1"
+    assert _flag_value(argv, "--attention-dropout") == "0.1"
+    assert _flag_value(argv, "--adam-beta1") == "0.9"
+    assert _flag_value(argv, "--adam-beta2") == "0.999"
+    assert _flag_value(argv, "--lr-decay-iters") == "1000"
+    assert _flag_value(argv, "--moe-token-dispatcher-type") == "allgather"
