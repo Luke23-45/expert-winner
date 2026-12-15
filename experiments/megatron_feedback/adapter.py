@@ -29,6 +29,14 @@ _ACTIVE_ROUTER: contextvars.ContextVar[tuple[Any, torch.Tensor | None] | None] =
 )
 _INSTALLED = False
 _MODULES: weakref.WeakSet[Any] = weakref.WeakSet()
+# Bias updates staged at finalize_model_grads, awaiting optimizer-step
+# confirmation. Megatron finalizes grads (and this adapter updates expert
+# bias) before the optimizer checks fp16 gradient overflow; on a skipped
+# step weights do not move, so the bias update must roll back and its
+# telemetry row must be discarded. Resolved by the ChainedOptimizer.step
+# wrapper installed in install().
+_PENDING_BIAS: list[dict[str, Any]] = []
+_SKIPPED_ROLLBACKS = 0
 
 
 def _source_checkout_sha(root: Path) -> str:
@@ -81,36 +89,61 @@ def _accumulate(module: Any, attr: str, value: torch.Tensor) -> None:
         current.add_(value.detach())
 
 
-def _append_record(module: Any, step: int, requested: torch.Tensor | None,
-                   admitted: torch.Tensor, bias_before: torch.Tensor,
-                   bias_after: torch.Tensor, scope: str, signal: str,
-                   capacity: torch.Tensor | None) -> None:
-    """Persist rank-local telemetry; do not add a telemetry collective."""
-    out = Path(os.environ["MOE_FEEDBACK_OUTPUT"])
-    out.mkdir(parents=True, exist_ok=True)
-    rank = int(os.environ.get("RANK", "0"))
-    layer = getattr(module, "layer_number", None)
-    arm = os.environ.get("MOE_FEEDBACK_ARM", signal)
-    rows = getattr(module, "_cf_pending_rows", None)
-    if rows is None:
-        rows = []
-        module._cf_pending_rows = rows
-    rows.append({
+def _build_record(module: Any, step: int, requested: torch.Tensor | None,
+                  admitted: torch.Tensor, bias_before: torch.Tensor,
+                  bias_after: torch.Tensor, scope: str, signal: str,
+                  capacity: torch.Tensor | None) -> dict[str, Any]:
+    """Build one rank-local telemetry row; do not add a telemetry collective."""
+    return {
         "step": step,
-        "rank": rank,
-        "layer": layer,
+        "rank": int(os.environ.get("RANK", "0")),
+        "layer": getattr(module, "layer_number", None),
         "signal": signal,
-        "arm": arm,
+        "arm": os.environ.get("MOE_FEEDBACK_ARM", signal),
         "scope": scope,
         "requested_local": None if requested is None else requested.detach().cpu().tolist(),
         "admitted_local": admitted.detach().cpu().tolist(),
         "capacity_local": None if capacity is None else capacity.detach().cpu().tolist(),
         "bias_before": bias_before.detach().float().cpu().tolist(),
         "bias_after": bias_after.detach().float().cpu().tolist(),
-    })
+    }
+
+
+def _stage_record(module: Any, row: dict[str, Any]) -> None:
+    rows = getattr(module, "_cf_pending_rows", None)
+    if rows is None:
+        rows = []
+        module._cf_pending_rows = rows
+    rows.append(row)
     # Bound host memory on long runs while amortizing synchronous D2H copies.
     if len(rows) >= 128:
+        out = Path(os.environ["MOE_FEEDBACK_OUTPUT"])
+        out.mkdir(parents=True, exist_ok=True)
         _flush_rows(module, out)
+
+
+def _resolve_pending_bias(update_successful: bool) -> int:
+    """Commit or roll back staged bias updates after optimizer.step().
+
+    Returns the number of staged module updates resolved. On a skipped
+    (overflow) step the pre-update bias snapshot is restored and the staged
+    telemetry row is discarded, keeping bias trajectory, step counter, and
+    telemetry synchronized with actual weight updates.
+    """
+    global _SKIPPED_ROLLBACKS
+    pending = _PENDING_BIAS[:]
+    _PENDING_BIAS.clear()
+    for entry in pending:
+        module = entry["module"]
+        if update_successful:
+            module._cf_update_step = getattr(module, "_cf_update_step", 0) + 1
+            _stage_record(module, entry["row"])
+        else:
+            with torch.no_grad():
+                module.expert_bias.copy_(entry["snapshot"])
+    if pending and not update_successful:
+        _SKIPPED_ROLLBACKS += 1
+    return len(pending)
 
 
 def _flush_rows(module: Any, out: Path | None = None) -> None:
@@ -225,6 +258,12 @@ def install() -> None:
     RouterClass._moe_feedback_adapter_installed = True
 
     def update_router_bias(model, config, tp_dp_cp_group=None):
+        if _PENDING_BIAS:
+            raise RuntimeError(
+                "Previous expert-bias update was never confirmed by "
+                "optimizer.step(); refusing to stage another update. The "
+                "optimizer in use is not the wrapped ChainedOptimizer."
+            )
         modules = _collect_router_modules(model, get_attr_wrapped_model)
         if not modules:
             return
@@ -263,17 +302,41 @@ def install() -> None:
         updated = bias_before + direction.to(bias_before.dtype) * config.moe_router_bias_update_rate
         for index, module in enumerate(modules):
             module.expert_bias.copy_(updated[index])
-            module._cf_update_step = getattr(module, "_cf_update_step", 0) + 1
-            _append_record(
+            # Stage, do not commit: optimizer.step() has not yet checked
+            # fp16 overflow. Step counter and telemetry commit only on a
+            # successful update; see _resolve_pending_bias.
+            row = _build_record(
                 module,
-                module._cf_update_step,
+                getattr(module, "_cf_update_step", 0) + 1,
                 requested[index], admitted[index], bias_before[index], updated[index], scope, signal,
                 capacity_rows[index],
             )
+            _PENDING_BIAS.append({
+                "module": module,
+                "snapshot": bias_before[index].clone(),
+                "row": row,
+            })
             module._cf_requested_counts = None
             module._cf_capacity_counts = None
 
     finalize_module._update_router_expert_bias = update_router_bias
+
+    # Confirm/rollback staged bias updates with the optimizer outcome.
+    # get_megatron_optimizer returns ChainedOptimizer; its step() returns
+    # (update_successful, grad_norm, num_zeros), False on fp16 overflow.
+    optimizer_module = importlib.import_module("megatron.core.optimizer.optimizer")
+    chained_optimizer = optimizer_module.ChainedOptimizer
+    if not getattr(chained_optimizer, "_moe_feedback_step_wrapped", False):
+        original_step = chained_optimizer.step
+
+        def guarded_step(self, *args, **kwargs):
+            result = original_step(self, *args, **kwargs)
+            update_successful = bool(result[0]) if result else False
+            _resolve_pending_bias(update_successful)
+            return result
+
+        chained_optimizer.step = guarded_step
+        chained_optimizer._moe_feedback_step_wrapped = True
     out = Path(os.environ["MOE_FEEDBACK_OUTPUT"])
     out.mkdir(parents=True, exist_ok=True)
     if int(os.environ.get("RANK", "0")) == 0:

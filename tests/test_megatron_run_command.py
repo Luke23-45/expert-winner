@@ -75,6 +75,20 @@ def test_smoke_requested_command_flags(tmp_path):
     assert _flag_value(argv, "--vocab-size") == "32000"
 
 
+def test_d0_precision_freeze_flags(tmp_path):
+    # D0 (2026-12-15): T4 has no BF16 tensor cores; fp16 with explicit
+    # initial loss scale (Megatron default 2**32 overflowed pilot steps);
+    # no linear biases, matching pilot parameter count 521,614,848.
+    for profile in ("smoke", "paper"):
+        argv = run_command(_cell(), _args(tmp_path, profile=profile),
+                           tmp_path / "out")
+        assert "--fp16" in argv
+        assert "--bf16" not in argv
+        assert _flag_value(argv, "--initial-loss-scale") == "65536"
+        assert "--disable-bias-linear" in argv
+        assert "--deterministic-mode" in argv
+
+
 def test_capacity_factor_flag_present_when_enabled(tmp_path):
     argv = run_command(_cell(capacity_factor=1.0), _args(tmp_path), tmp_path / "out")
     assert _flag_value(argv, "--moe-expert-capacity-factor") == "1.0"

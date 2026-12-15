@@ -67,6 +67,7 @@ design:
     global_batch_size: 4
     note: Wiring check only; mock data and this scale are not research evidence.
   controls:
+    - D0 precision freeze (2026-12-15): fp16 on T4 (no BF16 tensor cores), explicit initial loss scale tuned so skipped optimizer iterations equal zero, no linear biases (pilot parameter count 521614848), expandable_segments allocator frozen across cells. Any skipped iteration invalidates the run for paired comparison.
     - Same tokenizer, data shards, training order, initialization seed, optimizer, schedule, and token budget across a paired seed.
     - Use the sigmoid router score function in every arm; Megatron requires sigmoid or sqrtsoftplus when expert-bias feedback is enabled, and the score function must remain fixed across comparisons.
     - Validation data is held out and evaluated at fixed seen-token checkpoints.
@@ -78,6 +79,7 @@ design:
     - Requested counts are captured before the capacity transform in requested-feedback cells and both drop-off feedback controls. Admitted-feedback cells consume Megatron's existing post-transform count buffer and do not compute an extra requested histogram.
     - The unmodified native-admitted arm estimates total adapter and telemetry overhead; requested versus adapted-admitted timing estimates the additional request-count capture cost.
   stop_checks:
+    - Any run reports skipped optimizer iterations greater than zero.
     - Smoke drop-off requested and admitted runs fail to match for the same seed.
     - Captured requested/admitted counts do not obey map-level mass and capacity constraints.
     - Training diverges or the primary outcome degrades consistently for requested feedback.

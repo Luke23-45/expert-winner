@@ -19,6 +19,7 @@ EVALUATION_RE = re.compile(
 )
 STEP_TIME_RE = re.compile(r"iteration\s+(\d+)\s*/[^\n]*?elapsed time per iteration \(ms\):\s*([0-9.eE+-]+)")
 TRAIN_LOSS_RE = re.compile(r"iteration\s+(\d+)\s*/[^\n]*?lm loss:\s*([0-9.eE+-]+)")
+SKIPPED_ITERATIONS_RE = re.compile(r"skipped iterations?\s*[:=]?\s*(\d+)", re.IGNORECASE)
 
 
 def load_run(path: Path) -> tuple[dict, dict[tuple[int, int], dict]]:
@@ -79,6 +80,19 @@ def parse_training_log(path: Path) -> tuple[list[dict], list[dict]]:
     return evaluations, training
 
 
+def parse_skipped_iterations(path: Path) -> int:
+    """Largest skipped-iteration count reported in a training log.
+
+    Fp16 overflow skips optimizer steps while finalize-time expert-bias
+    updates have already run; any skipped iteration invalidates the run
+    for paired comparison unless the adapter rollback guard absorbed it
+    and the protocol explicitly allows it. Default protocol: zero.
+    """
+    log = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+    counts = [int(value) for value in SKIPPED_ITERATIONS_RE.findall(log)]
+    return max(counts, default=0)
+
+
 def load_shape_metrics(counts: list[int] | None) -> tuple[float | None, float | None]:
     if counts is None or not counts or sum(counts) <= 0:
         return None, None
@@ -123,6 +137,15 @@ def main() -> int:
     training_rows = []
     final_validation_by_cell = {}
     for key, (run_path, cell, rows) in runs.items():
+        skipped = parse_skipped_iterations(run_path / "stdout.log")
+        if skipped:
+            summary["violations"].append({
+                "run": run_path.name,
+                "error": (
+                    f"{skipped} skipped optimizer iterations (fp16 overflow); "
+                    "run is invalid for paired comparison, tune initial loss scale"
+                ),
+            })
         evaluations, training = parse_training_log(run_path / "stdout.log")
         validation = [row for row in evaluations if row["split"] == "validation"]
         for row in evaluations:
@@ -186,6 +209,22 @@ def main() -> int:
             if requested is not None and sum(requested) % top_k:
                 summary["violations"].append({"run": run_path.name, "step": step, "layer": layer,
                                                "error": f"requested assignments not divisible by top-k={top_k}"})
+            # Mass bound: requested assignments cannot exceed
+            # global_batch * sequence * top_k (padding only reduces it).
+            # Equality is asserted on GPU in Stage 0/4 where padding is
+            # known; here the bound catches polarity/counting bugs.
+            global_batch = int(cell.get("global_batch_size", 0))
+            sequence = int(cell.get("sequence_length", 0))
+            if requested is not None and global_batch and sequence:
+                expected_max = global_batch * sequence * top_k
+                if sum(requested) > expected_max or sum(requested) == 0:
+                    summary["violations"].append({
+                        "run": run_path.name, "step": step, "layer": layer,
+                        "error": (
+                            f"requested assignments {sum(requested)} outside "
+                            f"(0, {expected_max}] mass bound"
+                        ),
+                    })
             if cell["capacity_factor"] == "disabled" and requested is not None and requested != admitted:
                 summary["violations"].append({"run": run_path.name, "step": step, "layer": layer,
                                                "error": "drop-off requested/admitted counts differ"})

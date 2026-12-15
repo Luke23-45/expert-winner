@@ -262,7 +262,16 @@ def run_command(cell: dict, args: argparse.Namespace, out: Path) -> list[str]:
         "--moe-router-score-function", cell["router_score_function"],
         "--moe-router-load-balancing-type", "aux_loss", "--seed", str(cell["seed"]), "--log-throughput",
         "--log-interval", "10", "--eval-interval", str(eval_interval), "--eval-iters", "10",
-        "--bf16", "--lr", "3e-4", "--min-lr", "3e-5", "--lr-decay-style", "cosine",
+        # D0 precision freeze (2026-12-15): T4/SM75 has no BF16 tensor cores,
+        # so fp16 is the hardware precision. Megatron's fp16 initial loss
+        # scale defaults to 2**32, which overflowed the first 10 pilot
+        # iterations (skipped optimizer steps, expert-bias drift, lazy Adam
+        # state). 65536 is the starting point; Stage 0 must verify
+        # skipped_iters == 0 and tune from there. --disable-bias-linear
+        # matches the pilot parameter count (521,614,848); Megatron defaults
+        # add_bias_linear=True, which would add 405,504 parameters.
+        "--fp16", "--initial-loss-scale", "65536", "--disable-bias-linear",
+        "--lr", "3e-4", "--min-lr", "3e-5", "--lr-decay-style", "cosine",
         "--lr-warmup-iters", str(max(1, min(100, cell["steps"] // 10))),
         "--weight-decay", "0.1", "--clip-grad", "1.0", "--deterministic-mode",
         "--moe-token-drop-policy", "probs",
@@ -522,6 +531,9 @@ def main() -> int:
         out = args.output_root / cell_id(cell)
         command = run_command(cell, args, out)
         env = megatron_build_env()
+        # Freeze allocator behavior across every cell/stage; the pilot's
+        # expandable-segments-only-on-final-config was a memory confound.
+        env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
         env["MEGATRON_ROOT"] = str(args.megatron_root)
         env["MEGATRON_EXPECTED_SHA"] = expected
         env["MOE_FEEDBACK_EXPERIMENT"] = (

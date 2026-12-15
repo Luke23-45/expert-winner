@@ -183,3 +183,30 @@ def test_load_run_aggregates_rank_rows(tmp_path):
     assert grouped[(0, 1)]["requested"] == [4, 2]
     assert grouped[(1, 1)]["admitted"] == [3, 3]
     assert grouped[(0, 1)]["rank_rows"] == 1
+
+
+def test_skipped_iterations_are_a_violation(tmp_path, capsys):
+    rows = [_row(0, requested=[4, 2, 0, 2], admitted=[4, 2, 0, 2])]
+    run = _write_run(tmp_path, "seed17_off_requested_global",
+                     feedback="requested", rows=rows, validation_loss=2.5)
+    _write_run(tmp_path, "seed17_off_admitted_global", feedback="admitted",
+               rows=rows, validation_loss=2.5)
+    with (run / "stdout.log").open("a", encoding="utf-8") as handle:
+        handle.write("skipped iterations: 10\n")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sys, "argv", ["analyze.py", str(tmp_path)])
+        rc = analyze_main()
+    assert rc == 1
+    summary = json.loads((tmp_path / "telemetry_checks.json").read_text(encoding="utf-8"))
+    assert any("skipped optimizer iterations" in v.get("error", "")
+               for v in summary["violations"])
+
+
+def test_parse_skipped_iterations(tmp_path):
+    from analyze import parse_skipped_iterations
+
+    log = tmp_path / "stdout.log"
+    log.write_text("skipped iterations: 3\nlater skipped iterations: 10\n",
+                   encoding="utf-8")
+    assert parse_skipped_iterations(log) == 10
+    assert parse_skipped_iterations(tmp_path / "missing.log") == 0
