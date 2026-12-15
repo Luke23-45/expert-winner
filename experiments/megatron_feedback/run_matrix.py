@@ -286,6 +286,15 @@ def run_command(cell: dict, args: argparse.Namespace, out: Path) -> list[str]:
         "--no-gradient-accumulation-fusion", "--no-masked-softmax-fusion",
         "--no-persist-layer-norm", "--no-bias-dropout-fusion",
         "--no-bias-gelu-fusion",
+        # Quality decisions (2026-12-15 triple-check, Krishna: no compromise):
+        # fp16 does not auto-enable fp32 grad accumulation (only bf16 does,
+        # arguments.py:1122-1134), so 64 micro-batches would sum into an
+        # fp16 main_grad buffer. Accumulate in fp32 instead (+0.97 GiB).
+        # Attention softmax in fp32: legacy flag defaults False despite
+        # dataclass True; SDPA computes softmax statistics in fp32, so fp32
+        # here also keeps baseline and SDPA arithmetic aligned.
+        "--accumulate-allreduce-grads-in-fp32",
+        "--attention-softmax-in-fp32",
     ]
     if args.profile != "smoke":
         # Explicit protocol freezes: values equal current Megatron defaults
@@ -303,9 +312,27 @@ def run_command(cell: dict, args: argparse.Namespace, out: Path) -> list[str]:
             "--adam-beta1", "0.9", "--adam-beta2", "0.999", "--adam-eps", "1e-8",
             "--lr-decay-iters", str(cell["steps"]),
             "--moe-token-dispatcher-type", "allgather",
+            # D6 boundary handling ON: ~2.94 docs/row packed; without these,
+            # tokens attend across documents, positions never reset, and EOD
+            # labels train next-document prediction. Local DotProductAttention
+            # honors the supplied mask (attn_mask_type unused,
+            # dot_product_attention.py:176, mask applied in scale_mask_softmax);
+            # the silent-ignore trap is the fused-softmax path, disabled above.
+            # SDPA stage must probe with materialized boundary mask.
+            # Router gating in fp32: default None runs sigmoid/topk in fp16,
+            # increasing near-tie Top-2 flips. Cost is negligible at E=8.
+            "--moe-router-dtype", "fp32",
         ]
+        if args.data_mode != "mock":
+            # Mock mode sets --no-create-attention-mask-in-dataloader, which
+            # conflicts with reset-attention-mask. Real packed data only.
+            command += ["--reset-position-ids", "--reset-attention-mask",
+                        "--eod-mask-loss"]
     if args.save_checkpoints:
-        command += ["--save", str(out / "checkpoints"), "--save-interval", str(cell["steps"])]
+        # Long Colab runs must survive preemption: save every 20 steps,
+        # not only at the end. Short validation stages leave this off.
+        command += ["--save", str(out / "checkpoints"),
+                    "--save-interval", str(min(20, cell["steps"]))]
     if args.data_mode == "mock":
         command += ["--mock-data", "--tokenizer-type", "NullTokenizer", "--vocab-size", "32000",
                     "--data-cache-path", str(out / "dataset-cache"), "--split", "99,1,0",

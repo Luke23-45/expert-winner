@@ -128,7 +128,7 @@ def test_save_checkpoints_adds_save_flags(tmp_path):
     out = tmp_path / "out"
     argv = run_command(_cell(), _args(tmp_path, save_checkpoints=True), out)
     assert _flag_value(argv, "--save") == str(out / "checkpoints")
-    assert _flag_value(argv, "--save-interval") == "20"
+    assert _flag_value(argv, "--save-interval") == "20"  # min(20, steps)
 
 
 def test_missing_entry_point_raises(tmp_path):
@@ -175,3 +175,17 @@ def test_paper_protocol_freezes_explicit(tmp_path):
     assert _flag_value(argv, "--adam-beta2") == "0.999"
     assert _flag_value(argv, "--lr-decay-iters") == "1000"
     assert _flag_value(argv, "--moe-token-dispatcher-type") == "allgather"
+
+
+def test_quality_decisions_frozen(tmp_path):
+    # 2026-12-15 triple-check: fp32 grad accumulation + fp32 softmax both
+    # profiles; boundary handling + fp32 router paper profile.
+    for profile in ("smoke", "paper"):
+        argv = run_command(_cell(), _args(tmp_path, profile=profile), tmp_path / "out")
+        assert "--accumulate-allreduce-grads-in-fp32" in argv
+        assert "--attention-softmax-in-fp32" in argv
+    argv = run_command(_cell(), _args(tmp_path, profile="paper", data_mode="real"), tmp_path / "out")
+    for flag in ("--reset-position-ids", "--reset-attention-mask", "--eod-mask-loss"):
+        assert flag in argv
+    assert _flag_value(argv, "--moe-router-dtype") == "fp32"
+    assert "--no-create-attention-mask-in-dataloader" not in argv
