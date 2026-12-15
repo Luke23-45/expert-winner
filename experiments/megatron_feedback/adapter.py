@@ -47,17 +47,20 @@ def _source_checkout_sha(root: Path) -> str:
 
 def _has_only_expected_megatron_compat_patch(root: Path) -> bool:
     """Accept the launcher's exact autograd-safe patch, and no other edits."""
-    patch_path = Path(__file__).resolve().parent / "patches" / "megatron-mlp-view-safe-output-bias.patch"
+    patches_dir = Path(__file__).resolve().parent / "patches"
+    expected_diff = (patches_dir / "megatron-sdpa-attention.patch").read_bytes() + \
+        (patches_dir / "megatron-mlp-view-safe-output-bias.patch").read_bytes()
     status = subprocess.check_output(
         ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"],
         text=True,
     ).splitlines()
-    if status != [" M megatron/core/transformer/mlp.py"]:
+    if status != [" M megatron/core/transformer/dot_product_attention.py",
+                  " M megatron/core/transformer/mlp.py"]:
         return False
     diff = subprocess.check_output(
         ["git", "-C", str(root), "diff", "--binary", "--no-ext-diff"],
     )
-    return diff == patch_path.read_bytes()
+    return diff == expected_diff
 
 
 def _count_routes(routing_map: torch.Tensor, padding_mask: torch.Tensor | None) -> torch.Tensor:

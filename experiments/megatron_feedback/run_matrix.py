@@ -23,6 +23,7 @@ from gpu_autodetect import GPUConfigError, resolve_devices
 ROOT = Path(__file__).resolve().parents[2]
 ADAPTER_DIR = Path(__file__).resolve().parent
 MEGATRON_COMPAT_PATCH = ADAPTER_DIR / "patches" / "megatron-mlp-view-safe-output-bias.patch"
+MEGATRON_SDPA_PATCH = ADAPTER_DIR / "patches" / "megatron-sdpa-attention.patch"
 
 
 def sha256_file(path: Path) -> str:
@@ -75,8 +76,11 @@ def git_value(root: Path, *args: str) -> str:
 
 def ensure_megatron_compat_patch(root: Path) -> str:
     """Apply, or verify, the one-line autograd-safe fix for the pinned MLP."""
-    patch_bytes = MEGATRON_COMPAT_PATCH.read_bytes()
-    patch_text = MEGATRON_COMPAT_PATCH.read_text(encoding="utf-8")
+    # Combined exact diff: MLP compat patch + SDPA attention patch
+    # (env-gated MOE_SDPA=1, validated T4 2026-12-15: 27.7s vs 38.3s/iter,
+    # validation loss identical). Order matches git diff path order.
+    patch_bytes = MEGATRON_SDPA_PATCH.read_bytes() + MEGATRON_COMPAT_PATCH.read_bytes()
+    patch_text = patch_bytes.decode("utf-8")
     changed_paths = subprocess.check_output(
         ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"],
         text=True,
@@ -84,16 +88,13 @@ def ensure_megatron_compat_patch(root: Path) -> str:
     current_diff = subprocess.check_output(
         ["git", "-C", str(root), "diff", "--binary", "--no-ext-diff"],
     )
-    expected_status = [" M megatron/core/transformer/mlp.py"]
+    expected_status = [" M megatron/core/transformer/dot_product_attention.py",
+                       " M megatron/core/transformer/mlp.py"]
 
     if not changed_paths:
-        subprocess.run(
-            ["git", "-C", str(root), "apply", "--check", str(MEGATRON_COMPAT_PATCH)],
-            check=True,
-        )
-        subprocess.run(
-            ["git", "-C", str(root), "apply", str(MEGATRON_COMPAT_PATCH)], check=True
-        )
+        for patch in (MEGATRON_COMPAT_PATCH, MEGATRON_SDPA_PATCH):
+            subprocess.run(["git", "-C", str(root), "apply", "--check", str(patch)], check=True)
+            subprocess.run(["git", "-C", str(root), "apply", str(patch)], check=True)
     elif changed_paths != expected_status or current_diff != patch_bytes:
         raise SystemExit(
             "Megatron checkout has local changes beyond the experiment's exact compatibility patch. "
@@ -589,6 +590,7 @@ def main() -> int:
         env["MOE_FEEDBACK_EXPERIMENT"] = (
             "1" if cell["feedback"] in {"requested", "admitted"} else "0"
         )
+        env["MOE_SDPA"] = "1"
         env["MOE_FEEDBACK_SIGNAL"] = cell["feedback"] if cell["feedback"] in {"requested", "admitted"} else "admitted"
         env["MOE_FEEDBACK_SCOPE"] = cell["scope"]
         env["MOE_FEEDBACK_OUTPUT"] = str(out / "telemetry")
