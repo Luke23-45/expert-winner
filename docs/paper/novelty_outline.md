@@ -6,7 +6,7 @@
 `[VERIFIED-ABSTRACT]`, `[SECONDARY]` (third-party summary — provisional),
 `[GRAY]` (non-arXiv — lead only), `[SYNTHESIS]` (my inference from established results —
 not a literature claim), `[NOT FOUND]` (searched, nothing located).
-Claims marked with `(v3)` were verified in `docs/literature_review/moe_routing_load_balancing_v3_deep.md`
+Claims marked with `(v3)` were verified in `docs/research_history/literature_reviews/moe_routing_load_balancing_v3_deep.md`
 and are re-stated here, not re-verified, unless noted.
 
 **Central constraint (owner's directive):** the paper's novelty rests on the formal

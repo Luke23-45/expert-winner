@@ -1,8 +1,8 @@
 # Real-workload benchmark protocol for requested versus admitted MoE feedback
 
 **Status:** research protocol for implementation and preregistration; no real-data result is claimed here.
-**Implementation status:** planning only; the clean-room v1 code has not been started.
-**Repository branch inspected:** `feat/control-experiment-v3-utmost`.
+**Implementation status:** the clean-room `src/moe_bench/` pipeline and benchmark harness now exist. Method admission, source/runtime gates, final data and token-budget freeze, power-based seed selection, and confirmatory treatment runs remain outstanding; no confirmatory real-data result is claimed. See the [architecture guide](../guides/moe_bench_architecture.md) for the current code map.
+**Protocol origin:** reviewed 2026-10-19; repository branch recorded at that time was `feat/control-experiment-v3-utmost`.
 **Related implementation:** [`experiments/megatron_feedback/README.md`](../../experiments/megatron_feedback/README.md), [`protocol.yaml`](../../experiments/megatron_feedback/protocol.yaml), `run_matrix.py`, `adapter.py`, and `analyze.py`.
 **Formal mechanism:** [`theorem.md`](../central_claim/theorem.md).
 **Protocol version:** 1.1, 2026-10-19.

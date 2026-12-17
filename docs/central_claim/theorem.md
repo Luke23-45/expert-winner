@@ -209,12 +209,7 @@ overflow values are equal within each pair because total overflow is fixed at
 corroborates a conditional load-imbalance result; it does not demonstrate
 overflow reduction.
 
-Audit artifacts are committed under
-`docs/central_claim/evidence/20261018T132657Z/`, including `report.md`,
-`claim_audit.json`, `manifest.json`, paired effects, and compressed
-trajectories. The original generated bundle remains at the ignored path
-`outputs/central_claim/results/20261018T132657Z/`. The run was CPU-executed; it
-exercises the deterministic simulator and is not a trained-model result.
+The tracked artifacts are preserved in the [audit ZIP](evidence/20261018T132657Z.zip), with a readable [summary report](evidence/report.md). The ZIP contains `claim_audit.json`, `manifest.json`, paired effects, and compressed trajectories. The original generated output path is not present in the current checkout. The run was CPU-executed; it exercises the deterministic simulator and is not a trained-model result.
 
 ## Scope of the theorem
 

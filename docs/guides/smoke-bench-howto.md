@@ -1,9 +1,10 @@
 # Smoke bench + training how-to
 
 How to take the smoke dataset from a verified build to a reviewable
-bench matrix and a GPU smoke training run. This is the Phase 3
-surface of the smoke datamodule; the design lives in
-`docs/implementation_plan/smoke_datamodule_plan.md`.
+bench matrix and a GPU smoke training run. The original design is kept
+in the [archived smoke datamodule plan](../research_history/superseded_plans/smoke_datamodule_plan.md);
+this guide and the [architecture guide](moe_bench_architecture.md)
+describe the current implementation.
 
 ## 1. Build the smoke dataset (recap)
 

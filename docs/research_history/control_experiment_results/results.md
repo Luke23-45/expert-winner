@@ -8,6 +8,10 @@ provenance details)
 **Scope:** synthetic control experiment only. No pretrained-router integration, no model
 training, no downstream quality evaluation, no external-baseline study.
 
+**Artifact note:** the per-run `runs/` directory is retained inside
+[`runs_v2_v3.zip`](runs_v2_v3.zip); paths below that name refer to members of
+the archive, not an expanded directory in this checkout.
+
 ## 1. What was run
 
 Three run batches, all E=8, K=2, T=1024, uniform target mu=1/8, gamma=1.0,

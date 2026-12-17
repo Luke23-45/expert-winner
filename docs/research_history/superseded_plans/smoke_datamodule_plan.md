@@ -1,7 +1,6 @@
 # Smoke datamodule: end-to-end implementation plan
 
-Status: PLAN ONLY. No code has been written for this design. Implementation
-starts only after the user approves this plan (or amends it).
+**Archive status:** Historical design plan. The smoke data workflow is now implemented in `src/moe_bench/data/`; use the [smoke training guide](../../guides/smoke-bench-howto.md) and [architecture guide](../../guides/moe_bench_architecture.md) for current instructions. The plan text below is retained as design history, not current implementation status.
 
 ## 0. What "datamodule" means here
 
@@ -595,7 +594,7 @@ New: `src/moe_bench/data/smoke/{__init__,source,tokenizer,registry}.py`,
 `src/moe_bench/config/data/smoke.yaml`,
 `src/moe_bench/config/tokenizer/smoke-wordlevel.yaml`,
 `smoke_data/pages/*.md`, `smoke_data/README.md`,
-`docs/implementation_plan/smoke_datamodule_plan.md` (this file),
+`docs/research_history/superseded_plans/smoke_datamodule_plan.md` (this archived file),
 `tests/data/test_smoke_datamodule.py` (+ CLI tests in
 `tests/cli/test_cli.py` style).
 Modified: `src/moe_bench/cli.py` (`--dataset`, `seed-smoke`,

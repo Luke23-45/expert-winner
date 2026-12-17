@@ -8,9 +8,11 @@ pretrained-router integration, no model training, no downstream quality
 evaluation. The trained-model transfer experiment is explicitly out of scope
 (see section 8 for why it is the bar for belief).
 
-This report extends the v1 study (`docs/research_history/control_experiment_results/results.md`,
-protocol 0.1.0, 64 runs). v1 artifacts under `runs/` are frozen and untouched;
-all v2 runs live under `docs/research_history/control_experiment_results/v2_runs/`.
+This report extends the v1 study ([`results.md`](results.md), protocol 0.1.0,
+64 runs). The v1 artifacts under `runs/` are frozen and untouched; all v2
+artifacts are preserved as `v2_runs/` members in
+[`runs_v2_v3.zip`](runs_v2_v3.zip), not as expanded directories in this
+checkout.
 
 ## 1. Motivation
 

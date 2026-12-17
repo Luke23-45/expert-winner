@@ -1,6 +1,7 @@
 # Section A execution plan (185 synthetic runs, this VM)
 
-**Status:** plan only — awaiting owner's proceed binary. Nothing below has executed.
+**Archive status:** Superseded, unexecuted historical proposal. Do not use this as the current experiment plan. The current synthetic result is documented in [the central-claim record](../../central_claim/README.md); the current real-workload design is in [the implementation plan](../../implementation_plan/real_workload_benchmark_protocol.md).
+**Original status:** plan only — awaiting owner's proceed binary. Nothing below had executed when this plan was written.
 **Source of truth:** `docs/paper/experiment_matrix.md` (run total corrected 179 → 185, commit e2abd9f).
 **Runner pattern:** same as `scripts/run_v3_matrix.sh` — `moe_control.cli`
 hydra overrides, run dirs immutable under a new paper output root

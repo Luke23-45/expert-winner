@@ -1,9 +1,6 @@
 # Experiment Matrix: feedback control for capacity-limited MoE routing
 
-**Status:** evaluation spec (draft, pre-registration). Branch
-`feat/paper-feedback-moe-routing`. This document is the complete,
-runnable specification of the paper's evidence plan. Nothing in it is
-evidence yet — it is the *plan* against which evidence will be judged.
+**Status:** historical evaluation-plan draft (2026-10-16), not the current run plan or current evidence. Nothing in it is evidence. See the [current central-claim record](../central_claim/README.md) and [real-workload protocol](../implementation_plan/real_workload_benchmark_protocol.md) for the current research status and benchmark plan.
 
 **Track A dependency:** `docs/paper/formal_core.md` now exists (landed as
 commit `4f5623e`, after this matrix was drafted) with theorems T1–T8 and
@@ -14,11 +11,12 @@ proved in stronger exact finite-`t` form by formal-core T8, so that row
 should be upgraded from boundary-probe to theorem test. Theorem
 numbering: the matrix's `S-T*` row labels are its own; formal-core
 theorems are cited as `formal-core T1–T8 / L1`. Rows below are marked
-`[Track A: proved in v3_notes]` where the statement already has a proof
-on record (`docs/control_experiment_results/v3_notes/eta_flip_theorem.md`),
-and `[Track A: pending confirmation]` where the formal statement the row
-tests lives with the theorist. A pending row may run, but its verdict
-language must stay provisional until Track A lands.
+`[Track A: proved in v3_notes]` based on a proof file that is not present
+in the current checkout or retained run archive. Treat those labels as
+historical pointers and re-verify the statement from an available proof
+before reusing them. `[Track A: pending confirmation]` means the formal
+statement was expected from the theorist. A pending row's verdict language
+must stay provisional until the relevant proof is available.
 
 ## 0. Standing rules (non-negotiable)
 
@@ -53,8 +51,9 @@ language must stay provisional until Track A lands.
    comparison, not SimBal). The pre-registered primary metric for every
    trained comparison is **validation perplexity** (downstream tasks
    secondary); routing metrics are diagnostics, not objectives.
-7. **Frozen history.** `docs/control_experiment_results/runs/`,
-   `v2_runs/`, `results.md`, `results_v2.md` stay byte-identical.
+7. **Frozen history.** The v1, v2, and v3 reports are retained in
+   `docs/research_history/control_experiment_results/`; the run directories
+   are members of `runs_v2_v3.zip`, not expanded directories in this checkout.
    v3 (`results_v3.md`, `v3_runs/`) is exploratory groundwork: its
    numbers may motivate rows but no paper claim rests on v3 alone —
    every load-bearing finding gets a fresh pre-registered run in this
@@ -81,9 +80,10 @@ v1–v3's seed pool).
 
 Each row: theorem tested → exact configuration → quantitative
 prediction (pre-registered) → falsification criterion → Track A status.
-`X_seed` below is computed per seed in float64 from the regenerated
-affinity tensor by `v3_notes/predict_flip_time.py` *before* any run at
-that seed executes.
+`X_seed` below was intended to be computed per seed in float64 from the
+regenerated affinity tensor by the historical `v3_notes/predict_flip_time.py`
+script before each run. That script is not present in the current checkout;
+this historical matrix is not a standalone runnable protocol.
 
 ### S-T1a. The flip-time law (core theorem)
 

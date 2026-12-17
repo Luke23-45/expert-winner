@@ -8,7 +8,7 @@ The theorem's assumptions and conclusions are part of the result. It does not es
 
 ## Empirical evidence
 
-The paired 500-run synthetic audit is preserved at [evidence/20261018T132657Z/](evidence/20261018T132657Z/). It ran on CPU and uses the deterministic simulator. The bundle includes the protocol, manifest, source snapshot, run index, paired effects, audit output, report, and compressed trajectories. [`SHA256SUMS.txt`](evidence/20261018T132657Z/SHA256SUMS.txt) records hashes for all 29 files copied from the original ignored output bundle. Its findings corroborate load-imbalance effects for the declared generator; they are not trained-model or real-workload evidence.
+The paired 500-run synthetic audit is preserved in the [evidence ZIP](evidence/20261018T132657Z.zip); its readable [summary report](evidence/report.md) is also tracked separately. The archive contains the protocol, manifest, source snapshot, run index, paired effects, audit output, checksum inventory, and compressed trajectories. Its findings corroborate load-imbalance effects for the declared generator; they are not trained-model or real-workload evidence.
 
 ## Canonical sources and next study
 

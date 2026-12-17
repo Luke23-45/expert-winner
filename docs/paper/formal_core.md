@@ -4,9 +4,12 @@
 **Date:** 2026-10-11. **Status:** working theory document for the paper program.
 **Companion documents:** `docs/formal_definitions/formal.md` (canonical
 definitions, LaTeX — authoritative where the two overlap);
-`docs/control_experiment_results/v3_notes/eta_flip_theorem.md` (proved
-`t_flip` theorem); `src/moe_control/controllers/base.py` (exact controller
-formulas — every formula below verified against code, never from memory).
+the historical `v3_notes/eta_flip_theorem.md` proof note (not present in the
+current checkout or retained run archive; see the archived
+[v3 results report](../research_history/control_experiment_results/results_v3.md)
+for its historical context); `src/moe_control/controllers/base.py` (exact
+controller formulas — every formula below verified against code, never from
+memory).
 
 ## Reading guide: claim labels
 

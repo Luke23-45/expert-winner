@@ -8,11 +8,16 @@ plus a toy trained-router *feasibility probe* (explicitly not evidence --
 see section 9). No pretrained-router integration, no model training for
 belief, no downstream quality evaluation.
 
+**Artifact note:** v1, v2, and v3 run directories are preserved as members
+of [`runs_v2_v3.zip`](runs_v2_v3.zip); paths such as `runs/`, `v2_runs/`, and
+`v3_runs/` below name archive members, not expanded directories in this
+checkout. The `v3_notes/` files cited below are not included in the archive.
+
 This report extends v1 (`results.md`, protocol 0.1.0, 64 runs) and v2
 (`results_v2.md`, protocol 0.2.0, 93 runs). v1 artifacts under `runs/`
 and v2 artifacts under `v2_runs/` are frozen and untouched (verifier
-check V3-IMM confirms byte-identity via git); all v3 runs live under
-`docs/research_history/control_experiment_results/v3_runs/` (79 runs). Every
+check V3-IMM confirmed byte-identity at the time); all v3 runs are preserved
+under the `v3_runs/` archive path (79 runs). Every
 scenario/controller/seed combination ran on the identical affinity batch
 (SHA-256 content hashes match across controllers within each scenario and
 seed; verifier V3-PAIR), so all controller comparisons are paired.
