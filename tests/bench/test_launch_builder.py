@@ -167,21 +167,21 @@ def test_denied_flags_are_refused_outright(env_paths, tmp_path):
             )
 
 
-def test_ungated_candidate_arms_are_not_wired(env_paths, tmp_path):
+def test_unimplemented_candidate_arms_are_not_wired(env_paths, tmp_path):
     protocol = dataclasses.replace(
         default_protocol(
             seeds=(1,),
-            arm_ids=("M0", "M2", "M3", "M4"),
+            arm_ids=("M0", "M2", "M3", "M5"),
             capacity_names=("disabled",),
             token_budget=4096,
             data_manifest_sha256="a" * 64,
             seed_provenance="power-calculated",
-            gated_arms=("M4",),
+            gated_arms=("M5",),
         ),
     )
     plan = write_plan(protocol, tmp_path / "gated.json")
     with pytest.raises(BenchError, match="not wired"):
-        build_run_command(plan, _cell_by_arm(plan, "M4", "disabled"), _config(env_paths))
+        build_run_command(plan, _cell_by_arm(plan, "M5", "disabled"), _config(env_paths))
 
 
 def test_incomplete_plan_gates_treatment_launches(env_paths, tmp_path):

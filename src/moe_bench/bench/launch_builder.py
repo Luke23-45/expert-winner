@@ -13,10 +13,9 @@ semantic overrides that conflict with the protocol"):
 * **denied flags** — options that would invalidate the first-validation
   contract (mock data, padding-to-capacity, router fusion) are refused
   outright;
-* **arm wiring** — only the native arms are buildable (M0 none, M1
-  aux_loss, M2 admitted, M3 requested). The candidate methods M4–M8 fail
-  the request explicitly until their method adapters pass the
-  method-admission gates (comparison design section 3);
+* **arm wiring** — M0, M1, M2, and M3 use their existing paths; M4 and M6
+  have development adapters but remain blocked until their method-admission
+  gates pass. M5, M7, and M8 have no adapter in this launcher;
 * **complete-plan gate** — treatment launches require the plan's frozen
   values unless the operator passes an explicit dev-smoke allowance.
 
@@ -102,6 +101,8 @@ ARM_SIGNAL_MAP: dict[str, str] = {
     "M0": "none",
     "M2": "admitted",
     "M3": "requested",
+    "M4": "qb",
+    "M6": "id_requested",
 }
 
 
@@ -283,6 +284,21 @@ def build_run_command(
         "MOE_BENCH_SEED": str(cell.seed),
         "MEGATRON_ROOT": str(config.megatron_root),
     }
+    arm_params = protocol.get("arm_params", {}).get(arm_id, {})
+    if arm_id == "M4":
+        bins = arm_params.get("histogram_bins")
+        if type(bins) is not int or bins < 1:
+            raise BenchError("M4 requires a positive frozen histogram_bins value.")
+        env["MOE_BENCH_QB_HISTOGRAM_BINS"] = str(bins)
+    elif arm_id == "M6":
+        integral_gain = arm_params.get("integral_gain")
+        derivative_gain = arm_params.get("derivative_gain")
+        if not isinstance(integral_gain, (int, float)) or not isinstance(
+            derivative_gain, (int, float)
+        ):
+            raise BenchError("M6 requires frozen integral_gain and derivative_gain values.")
+        env["MOE_BENCH_ID_INTEGRAL_GAIN"] = str(integral_gain)
+        env["MOE_BENCH_ID_DERIVATIVE_GAIN"] = str(derivative_gain)
     command = {
         "cell_id": cell_id,
         "arm_id": arm_id,

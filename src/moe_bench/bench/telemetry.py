@@ -38,9 +38,17 @@ from moe_bench.data.jsonlio import incremental_jsonl_writer
 
 logger = logging.getLogger(__name__)
 
-TELEMETRY_SCHEMA_VERSION = 1
+TELEMETRY_SCHEMA_VERSION = 2
+SUPPORTED_TELEMETRY_SCHEMA_VERSIONS = frozenset({1, TELEMETRY_SCHEMA_VERSION})
 TELEMETRY_DIR_NAME = "telemetry"
-CONTROLLER_INPUTS = ("requested", "admitted", "none", "aux_loss")
+CONTROLLER_INPUTS = (
+    "requested",
+    "admitted",
+    "none",
+    "aux_loss",
+    "score_margin",
+    "integral_derivative",
+)
 SCOPES = ("global", "local")
 
 
@@ -85,11 +93,18 @@ def validate_record(row: Mapping, *, experts: int, top_k: int) -> None:
     ):
         if required not in row:
             raise BenchError(f"telemetry row missing {required!r}.")
-    if row["schema_version"] != TELEMETRY_SCHEMA_VERSION:
+    if row["schema_version"] not in SUPPORTED_TELEMETRY_SCHEMA_VERSIONS:
         raise BenchError(
             f"telemetry schema version {row['schema_version']!r} != "
-            f"{TELEMETRY_SCHEMA_VERSION}."
+            f"one of {sorted(SUPPORTED_TELEMETRY_SCHEMA_VERSIONS)}."
         )
+    if row["schema_version"] >= 2:
+        if "controller_metrics" not in row:
+            raise BenchError("schema version 2 telemetry requires controller_metrics.")
+        if row["controller_metrics"] is not None and not isinstance(
+            row["controller_metrics"], Mapping
+        ):
+            raise BenchError("controller_metrics must be an object or null.")
     if row["experts"] != experts or row["top_k"] != top_k:
         raise BenchError("row geometry disagrees with the run geometry.")
     if row["controller_input"] not in CONTROLLER_INPUTS:
@@ -219,6 +234,7 @@ def make_record(
     capacity: Sequence[int] | None,
     bias_before: Sequence[float],
     bias_after: Sequence[float],
+    controller_metrics: Mapping | None = None,
 ) -> dict:
     """Build one validated telemetry row, deriving the redundant fields.
 
@@ -276,6 +292,9 @@ def make_record(
         "rejected_counts": rejected,
         "bias_before": [float(v) for v in bias_before],
         "bias_after": [float(v) for v in bias_after],
+        "controller_metrics": (
+            None if controller_metrics is None else dict(controller_metrics)
+        ),
         "dropped_total": dropped_total,
         "clipped_experts": clipped,
         "all_experts_saturated": saturated,
@@ -332,10 +351,11 @@ class RoutingTelemetryWriter:
 def iter_telemetry(path: str | Path) -> Iterator[dict]:
     """Strictly iterate a telemetry JSONL file (schema version checked)."""
     for row in jsonlio.iter_jsonl(path):
-        if row.get("schema_version") != TELEMETRY_SCHEMA_VERSION:
+        if row.get("schema_version") not in SUPPORTED_TELEMETRY_SCHEMA_VERSIONS:
             raise BenchError(
                 f"telemetry file {path} has schema version "
-                f"{row.get('schema_version')!r}; expected {TELEMETRY_SCHEMA_VERSION}."
+                f"{row.get('schema_version')!r}; supported versions are "
+                f"{sorted(SUPPORTED_TELEMETRY_SCHEMA_VERSIONS)}."
             )
         yield row
 

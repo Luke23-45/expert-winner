@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
@@ -65,9 +66,52 @@ ARM_SPECS: tuple[ArmSpec, ...] = (
             {"bias_update_rate": 0.001, "bias_init": "zero"}),
     ArmSpec(PRIMARY_ARM, "requested_count_signed_bias", "matched_signal", "requested", False,
             {"bias_update_rate": 0.001, "bias_init": "zero"}),
-    ArmSpec("M4", "kimi_quantile_balancing", "candidate", "score_margin", True, {}),
+    ArmSpec(
+        "M4",
+        "kimi_quantile_balancing",
+        "candidate",
+        "score_margin",
+        True,
+        {
+            "implementation": "kimi_k3_global_histogram",
+            "algorithm_version": "kimi_k3_report_v2",
+            "score_space": "sigmoid",
+            "aggregation_scope": "global_batch",
+            "reduction_group": "pinned_tp_dp_cp",
+            "cutoff": "top_k_plus_one_biased_score",
+            "tie_policy": "pinned_torch_topk",
+            "quantile_estimator": "pooled_histogram_linear_within_bin",
+            "rank_convention": "first_bin_cdf_at_least_ceil_target",
+            "padding_mask": "excluded_from_histogram",
+            "bias_centering": "zero_mean",
+            "update_interval": "global_training_step",
+            "histogram_bins": 1000,
+            "bias_init": "zero",
+        },
+    ),
     ArmSpec("M5", "exact_quantile_balancing", "candidate", "score_margin", True, {}),
-    ArmSpec("M6", "id_balancing", "candidate", "integral_derivative", True, {}),
+    ArmSpec(
+        "M6",
+        "id_balancing",
+        "candidate",
+        "integral_derivative",
+        True,
+        {
+            "algorithm_version": "id_balancing_v2",
+            "input_signal": "requested",
+            "aggregation_scope": "global_training_step",
+            "reduction_group": "pinned_tp_dp_cp",
+            "error_definition": "(mean_count_minus_count)_over_mean_count",
+            "derivative_gate": "previous_error_times_delta_positive",
+            "bias_centering": "zero_mean",
+            "empty_batch": "preserve_state",
+            "update_interval": "global_training_step",
+            "integral_gain": None,
+            "derivative_gain": None,
+            "bias_init": "zero",
+            "previous_error_init": "zero",
+        },
+    ),
     ArmSpec("M7", "phi_balancing", "candidate", "population_load", True, {}),
     ArmSpec("M8", "load_error_injection", "candidate", "score_gradient", True, {}),
 )
@@ -145,6 +189,66 @@ class ExperimentProtocol:
                         "method-admission gate; it cannot enter a plan "
                         "(comparison design section 3)."
                     )
+                if arm_id == "M4":
+                    expected = {
+                        "implementation": "kimi_k3_global_histogram",
+                        "algorithm_version": "kimi_k3_report_v2",
+                        "score_space": "sigmoid",
+                        "aggregation_scope": "global_batch",
+                        "reduction_group": "pinned_tp_dp_cp",
+                        "cutoff": "top_k_plus_one_biased_score",
+                        "tie_policy": "pinned_torch_topk",
+                        "quantile_estimator": "pooled_histogram_linear_within_bin",
+                        "rank_convention": "first_bin_cdf_at_least_ceil_target",
+                        "padding_mask": "excluded_from_histogram",
+                        "bias_centering": "zero_mean",
+                        "update_interval": "global_training_step",
+                        "bias_init": "zero",
+                    }
+                    mismatched = {
+                        key: (params.get(key), value)
+                        for key, value in expected.items()
+                        if params.get(key) != value
+                    }
+                    bins = params.get("histogram_bins")
+                    if mismatched or type(bins) is not int or bins < 1:
+                        raise BenchError(
+                            "M4 gate requires the implemented Kimi QB contract "
+                            f"and a positive histogram_bins value; mismatches={mismatched}, "
+                            f"histogram_bins={bins!r}."
+                        )
+                if arm_id == "M6":
+                    expected = {
+                        "algorithm_version": "id_balancing_v2",
+                        "input_signal": "requested",
+                        "aggregation_scope": "global_training_step",
+                        "reduction_group": "pinned_tp_dp_cp",
+                        "error_definition": "(mean_count_minus_count)_over_mean_count",
+                        "derivative_gate": "previous_error_times_delta_positive",
+                        "bias_centering": "zero_mean",
+                        "empty_batch": "preserve_state",
+                        "update_interval": "global_training_step",
+                        "bias_init": "zero",
+                        "previous_error_init": "zero",
+                    }
+                    mismatched = {
+                        key: (params.get(key), value)
+                        for key, value in expected.items()
+                        if params.get(key) != value
+                    }
+                    if mismatched:
+                        raise BenchError(f"M6-R gate contract mismatch: {mismatched}.")
+                    if params.get("input_signal") != "requested":
+                        raise BenchError("M6 is selected as M6-R and must use requested counts.")
+                    if params.get("bias_init") != "zero" or params.get("previous_error_init") != "zero":
+                        raise BenchError("M6-R bias and previous-error state must initialize to zero.")
+                    gains = (params.get("integral_gain"), params.get("derivative_gain"))
+                    if any(type(gain) not in (int, float) for gain in gains):
+                        raise BenchError("M6-R gate requires frozen numeric integral_gain and derivative_gain.")
+                    if any(not math.isfinite(gain) or gain < 0 for gain in gains):
+                        raise BenchError("M6-R gains must be finite and nonnegative.")
+                    if sum(gains) == 0:
+                        raise BenchError("At least one M6-R gain must be positive.")
         # The matched pair must share parameters exactly.
         if self.arm_params.get(MATCHED_ARM) != self.arm_params.get(PRIMARY_ARM):
             raise BenchError(
@@ -247,9 +351,9 @@ def default_protocol(
     arms cannot enter a plan until their method-admission gate is recorded
     as passed, so a default that included them could never validate (and
     ``bench plan`` with no ``--arms`` could never produce a plan).
-    ``gated_arms`` records method-admission gates as passed — pass it ONLY
-    after the gate work (comparison design section 3) is actually done; it
-    is an audited protocol field, not a switch to silence validation.
+    ``gated_arms`` sets the serialized ``gate_passed`` status for a method.
+    This helper does not verify or attach the required gate evidence; callers
+    must not set it until the comparison-design evidence has been reviewed.
     """
     if arm_ids is None:
         arm_ids = tuple(spec.id for spec in ARM_SPECS if not spec.requires_gate)

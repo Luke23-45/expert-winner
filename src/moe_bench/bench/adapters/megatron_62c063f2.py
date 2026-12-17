@@ -1,12 +1,11 @@
-"""Version-guarded requested/admitted feedback adapter for Megatron-Core
+"""Version-guarded feedback controllers for pinned Megatron-Core
 pinned revision ``62c063f2b731b57b1c2031b2b4f4c6a769271ccb``.
 
-Clean-room implementation of the benchmark protocol's Track B controller
-hook (protocol sections 2 and 4.1). It wraps the pinned ``TopKRouter`` call
-path to record requested assignments before capacity dropping and admitted
-assignments after dropping, and replaces exactly one function — the
-global-batch expert-bias update at the ``finalize_model_grads`` boundary —
-so that the ONLY experimental difference between the matched arms is the
+Clean-room implementation of the benchmark protocol's controller hooks
+(protocol sections 2 and 4.1). It instruments the pinned ``TopKRouter`` call
+path for pre-drop requested and post-drop admitted assignments, and replaces
+the finalizer's global-batch bias update for the signed-feedback, Kimi QB,
+and ID controller arms. The M2/M3 matched pair still differs only in the
 count vector entering the otherwise identical signed-bias update.
 
 Differences from the archived exploratory adapter (``experiments/
@@ -16,8 +15,8 @@ megatron_feedback/``), which this module deliberately does not import:
   (``moe_bench.bench.telemetry``) with mass-balance invariants enforced at
   write time;
 * the no-drop negative-control identity (protocol H4) is asserted at write
-  time, not reconstructed offline: with dropping disabled the pre-drop and
-  post-drop maps must coincide;
+  time for arms that record requested counts: with dropping disabled the
+  pre-drop and post-drop maps must coincide;
 * the arm configuration is a typed, validated dataclass parsed from the
   environment (``MOE_BENCH_*``), not loose string reads;
 * the checkout guard chains the patch verifier and the Gate-1 source audit
@@ -34,6 +33,7 @@ import atexit
 import contextvars
 import importlib
 import logging
+import math
 import os
 import weakref
 from dataclasses import dataclass
@@ -44,6 +44,11 @@ import torch
 
 from moe_bench.bench.adapters.patch import PINNED_MEGATRON_COMMIT, verify_checkout
 from moe_bench.bench.adapters.source_audit import audit_pinned_source, gate_audit
+from moe_bench.bench.controllers.id_balancing import update_id_bias
+from moe_bench.bench.controllers.quantile_balancing import (
+    estimate_qb_bias,
+    routing_scores_and_histogram,
+)
 from moe_bench.bench.telemetry import (
     RoutingTelemetryWriter,
     make_record,
@@ -53,8 +58,9 @@ from moe_bench.data.errors import BenchError
 
 logger = logging.getLogger(__name__)
 
-ARMS = ("requested", "admitted", "none", "aux_loss")
-CONTROLLER_ARMS = ("requested", "admitted")
+ARMS = ("requested", "admitted", "none", "aux_loss", "qb", "id_requested")
+CONTROLLER_ARMS = ("requested", "admitted", "qb", "id_requested")
+REQUEST_CAPTURE_ARMS = ("requested", "qb", "id_requested")
 SCOPES = ("global", "local")
 
 _ACTIVE_ROUTER: contextvars.ContextVar[tuple[Any, torch.Tensor | None] | None] = (
@@ -73,23 +79,30 @@ class AdapterConfig:
     telemetry_dir: Path
     run_id: str
     seed: int
+    qb_histogram_bins: int | None = None
+    id_integral_gain: float | None = None
+    id_derivative_gain: float | None = None
 
     @property
     def capture_requested(self) -> bool:
-        """Whether the pre-drop histogram is computed (requested arm only).
+        """Whether pre-drop assignment counts are retained for this arm.
 
         The admitted arm consumes Megatron's existing post-drop counter and
-        deliberately does NOT compute the extra pre-drop histogram — this
-        keeps the instrumentation-symmetry property the overhead comparison
-        relies on (benchmark protocol section 13.3).
+        deliberately does NOT compute extra pre-drop counts. QB separately
+        needs its score-margin histogram for control, and also retains request
+        counts for outcome telemetry; M6-R uses request counts as its input.
         """
-        return self.arm == "requested"
+        return self.arm in REQUEST_CAPTURE_ARMS
 
     def validate(self) -> None:
         if self.arm not in ARMS:
             raise BenchError(f"arm must be one of {ARMS}, got {self.arm!r}.")
         if self.arm in CONTROLLER_ARMS and self.scope not in SCOPES:
             raise BenchError(f"scope must be one of {SCOPES}, got {self.scope!r}.")
+        if self.arm in ("qb", "id_requested") and self.scope != "global":
+            raise BenchError(
+                f"arm {self.arm!r} currently aggregates globally and cannot be labeled local."
+            )
         if self.arm not in CONTROLLER_ARMS and self.scope != "global":
             raise BenchError(
                 f"arm {self.arm!r} runs no controller; scope must be 'global'."
@@ -98,6 +111,23 @@ class AdapterConfig:
             raise BenchError("seed must be a nonnegative integer.")
         if not self.run_id:
             raise BenchError("run_id must be a non-empty string.")
+        if self.arm == "qb" and (
+            type(self.qb_histogram_bins) is not int or self.qb_histogram_bins < 1
+        ):
+            raise BenchError("QB requires a positive histogram-bin count.")
+        if self.arm == "id_requested":
+            gains = (self.id_integral_gain, self.id_derivative_gain)
+            if any(gain is None for gain in gains):
+                raise BenchError("M6-R requires both gains to be frozen in the plan.")
+            if any(
+                type(gain) not in (int, float)
+                or not math.isfinite(gain)
+                or gain < 0
+                for gain in gains
+            ):
+                raise BenchError("M6-R gains must be finite and nonnegative.")
+            if self.id_integral_gain == 0 and self.id_derivative_gain == 0:
+                raise BenchError("At least one M6-R gain must be positive.")
 
 
 def config_from_env(env: Mapping[str, str] | None = None) -> AdapterConfig:
@@ -110,7 +140,9 @@ def config_from_env(env: Mapping[str, str] | None = None) -> AdapterConfig:
     if env.get("MOE_BENCH_EXPERIMENT") != "1":
         raise BenchError("MOE_BENCH_EXPERIMENT must be '1' to enable the adapter.")
     if "MOE_BENCH_ARM" not in env:
-        raise BenchError("MOE_BENCH_ARM is required (requested/admitted/none/aux_loss).")
+        raise BenchError(
+            "MOE_BENCH_ARM is required (requested/admitted/none/aux_loss/qb/id_requested)."
+        )
     if "MOE_BENCH_TELEMETRY_DIR" not in env:
         raise BenchError("MOE_BENCH_TELEMETRY_DIR is required.")
     if "MOE_BENCH_RUN_ID" not in env:
@@ -121,12 +153,31 @@ def config_from_env(env: Mapping[str, str] | None = None) -> AdapterConfig:
         seed = int(env["MOE_BENCH_SEED"])
     except ValueError as exc:
         raise BenchError(f"MOE_BENCH_SEED must be an integer: {exc}") from exc
+    def optional_float(name: str) -> float | None:
+        if name not in env:
+            return None
+        try:
+            return float(env[name])
+        except ValueError as exc:
+            raise BenchError(f"{name} must be numeric: {exc}") from exc
+
+    raw_bins = env.get("MOE_BENCH_QB_HISTOGRAM_BINS")
+    try:
+        qb_bins = None if raw_bins is None else int(raw_bins)
+    except ValueError as exc:
+        raise BenchError(
+            f"MOE_BENCH_QB_HISTOGRAM_BINS must be an integer: {exc}"
+        ) from exc
+
     config = AdapterConfig(
         arm=env["MOE_BENCH_ARM"],
         scope=env.get("MOE_BENCH_SCOPE", "global"),
         telemetry_dir=Path(env["MOE_BENCH_TELEMETRY_DIR"]),
         run_id=env["MOE_BENCH_RUN_ID"],
         seed=seed,
+        qb_histogram_bins=qb_bins,
+        id_integral_gain=optional_float("MOE_BENCH_ID_INTEGRAL_GAIN"),
+        id_derivative_gain=optional_float("MOE_BENCH_ID_DERIVATIVE_GAIN"),
     )
     config.validate()
     return config
@@ -221,6 +272,7 @@ def _emit_record(
     bias_before: torch.Tensor,
     bias_after: torch.Tensor,
     batch_tokens: int,
+    controller_metrics: Mapping[str, Any] | None = None,
 ) -> None:
     """Persist one schema-validated rank-local row; no telemetry collective."""
     config = _config()
@@ -243,7 +295,10 @@ def _emit_record(
         step=step,
         layer_id=int(layer),
         scope=config.scope,
-        controller_input=config.arm,
+        controller_input={
+            "qb": "score_margin",
+            "id_requested": "integral_derivative",
+        }.get(config.arm, config.arm),
         batch_tokens=batch_tokens,
         top_k=int(module.topk),
         requested=requested_rows,
@@ -251,6 +306,7 @@ def _emit_record(
         capacity=capacity_rows,
         bias_before=[float(v) for v in bias_before.detach().cpu().tolist()],
         bias_after=[float(v) for v in bias_after.detach().cpu().tolist()],
+        controller_metrics=controller_metrics,
     )
     _get_writer(module).write(row)
 
@@ -292,11 +348,118 @@ def install() -> None:
     if getattr(RouterClass, "_moe_bench_adapter_installed", False):
         _INSTALLED = True
         return
+    original_init = RouterClass.__init__
     original_routing = RouterClass.routing
     original_apply_expert_bias = RouterClass._apply_expert_bias
     original_drop = router_module.apply_router_token_dropping
+    original_topk_routing = router_module.topk_routing_with_score_function
+
+    def router_init_with_controller_state(self, *args, **kwargs):
+        # The pinned parser revision does not expose every controller state
+        # choice as a CLI option. Provision the pinned router's own persistent
+        # expert_bias buffer through its supported config fields before it is
+        # constructed. M4's custom route path intentionally uses load type
+        # "none" so capacity remains legal in this pinned revision.
+        config_obj = kwargs.get("config", args[0] if args else None)
+        if config_obj is None:
+            raise RuntimeError("pinned TopKRouter constructor did not receive its config.")
+        if config.arm in CONTROLLER_ARMS:
+            config_obj.moe_router_enable_expert_bias = True
+            if config.arm in ("qb", "id_requested"):
+                config_obj.moe_router_load_balancing_type = "none"
+        # Preserve the caller's original argument form. Passing ``config_obj``
+        # again positionally would duplicate it when construction used
+        # ``config=...``.
+        original_init(self, *args, **kwargs)
+        if config.arm == "qb":
+            if self.expert_bias is None:
+                raise RuntimeError("M4 requires the pinned router expert_bias state buffer.")
+            self.register_buffer(
+                "_moe_bench_qb_histogram",
+                torch.zeros(
+                    self.config.num_moe_experts * config.qb_histogram_bins,
+                    dtype=torch.int64,
+                    device=self.expert_bias.device,
+                ).view(self.config.num_moe_experts, config.qb_histogram_bins),
+                persistent=False,
+            )
+            self.register_buffer(
+                "_moe_bench_qb_token_count",
+                torch.zeros((), dtype=torch.int64, device=self.expert_bias.device),
+                persistent=False,
+            )
+        elif config.arm == "id_requested":
+            self.register_buffer(
+                "_moe_bench_id_previous_error",
+                torch.zeros_like(self.expert_bias),
+                persistent=True,
+            )
+
+    def topk_routing_with_qb(*args, **kwargs):
+        active = _ACTIVE_ROUTER.get()
+        if config.arm != "qb" or active is None:
+            return original_topk_routing(*args, **kwargs)
+
+        # The pinned TopKRouter calls this helper with logits and top-k as its
+        # two positional arguments; its other routing options are keywords.
+        # Refuse signature drift rather than silently applying QB to a changed
+        # call shape.
+        if len(args) != 2:
+            raise RuntimeError(
+                "M4 QB expected the pinned score helper's (logits, topk) positional call."
+            )
+        module, padding_mask = active
+        if args[1] != module.topk:
+            raise RuntimeError("M4 QB score-helper top-k disagrees with its router.")
+        if module.is_hash_layer:
+            raise RuntimeError("M4 QB does not support hash-routed layers.")
+        if module.config.moe_router_fusion:
+            raise RuntimeError("M4 QB adapter requires router fusion disabled.")
+        if (
+            module.config.moe_router_num_groups is not None
+            or module.config.moe_router_group_topk is not None
+        ):
+            raise RuntimeError("M4 QB adapter does not support group-limited routing.")
+        if module.score_function != "sigmoid":
+            raise RuntimeError("M4 QB requires sigmoid router scores.")
+        if module.config.moe_router_pre_softmax:
+            raise RuntimeError("M4 QB requires sigmoid scoring without pre-softmax.")
+        if kwargs.get("score_function") != "sigmoid":
+            raise RuntimeError("M4 QB score-helper call must use sigmoid scoring.")
+        if kwargs.get("num_groups") is not None or kwargs.get("group_topk") is not None:
+            raise RuntimeError("M4 QB score-helper call cannot use group-limited routing.")
+        if module.router_replay is not None:
+            raise RuntimeError("M4 QB does not support router replay.")
+        if (
+            module.config.moe_router_force_load_balancing
+            or module.config.moe_router_force_biased is not None
+        ):
+            raise RuntimeError("M4 QB does not support forced benchmark routing modes.")
+        if kwargs.get("fused", False):
+            raise RuntimeError("M4 QB requires the unfused pinned Top-K score helper.")
+
+        logits = args[0]
+        selected, histogram, token_count = routing_scores_and_histogram(
+            logits,
+            module.expert_bias,
+            top_k=module.topk,
+            bins=config.qb_histogram_bins,
+            padding_mask=padding_mask,
+        )
+        if module.training and torch.is_grad_enabled():
+            module._moe_bench_qb_histogram.add_(histogram)
+            module._moe_bench_qb_token_count.add_(token_count)
+
+        kwargs = dict(kwargs)
+        kwargs["expert_bias"] = None
+        kwargs["precomputed_indices"] = selected
+        kwargs["router_replay"] = None
+        kwargs["fused"] = False
+        return original_topk_routing(*args, **kwargs)
 
     def routing_with_context(self, logits, padding_mask=None, *args, **kwargs):
+        if config.arm in ("qb", "id_requested") and self.is_hash_layer:
+            raise RuntimeError(f"{config.arm} controller does not support hash-routed layers.")
         token = _ACTIVE_ROUTER.set((self, padding_mask))
         try:
             return original_routing(self, logits, padding_mask, *args, **kwargs)
@@ -352,19 +515,23 @@ def install() -> None:
         if (
             torch.is_grad_enabled()
             and self.config.moe_expert_capacity_factor is None
-            and config.capture_requested
+            and config.arm in CONTROLLER_ARMS
         ):
-            # No-drop negative control: the framework's post-drop map is also
-            # the request map, so no second histogram is needed.
-            _accumulate(self, "_mb_requested_counts", _count_routes(routing_map, padding_mask))
+            # With dropping disabled, the framework's post-drop map is also
+            # the request map. Only requested-input methods retain that vector.
+            if config.capture_requested:
+                _accumulate(self, "_mb_requested_counts", _count_routes(routing_map, padding_mask))
             self._mb_batch_tokens = (
                 getattr(self, "_mb_batch_tokens", 0)
                 + _valid_token_count(padding_mask, routing_map.shape[0])
             )
         return original_apply_expert_bias(self, routing_map, padding_mask)
 
+    RouterClass.__init__ = router_init_with_controller_state
     RouterClass.routing = routing_with_context
     RouterClass._apply_expert_bias = apply_bias_with_no_drop_capture
+    if config.arm == "qb":
+        router_module.topk_routing_with_score_function = topk_routing_with_qb
     if config.arm in CONTROLLER_ARMS:
         # The drop-capture hook owns the per-microbatch accumulators; it is
         # installed only for controller arms so non-controller runs cannot
@@ -385,7 +552,7 @@ def install() -> None:
                 value is None for value in requested_list
             ):
                 raise RuntimeError(
-                    "requested-feedback controller is missing a pre-drop count "
+                    "requested-input controller is missing a pre-drop count "
                     "vector; the drop-capture hook did not fire for every layer."
                 )
             admitted = torch.stack(
@@ -416,30 +583,91 @@ def install() -> None:
                     with_context_parallel=True
                 )
 
-            if config.scope == "global":
+            distributed = torch.distributed.is_available() and torch.distributed.is_initialized()
+            controller_metrics: list[dict[str, Any] | None] = [None] * len(modules)
+            if config.arm == "qb":
+                histograms = torch.stack([m._moe_bench_qb_histogram for m in modules])
+                token_counts = torch.stack([m._moe_bench_qb_token_count for m in modules])
+                if distributed:
+                    torch.distributed.all_reduce(histograms, group=group)
+                    torch.distributed.all_reduce(token_counts, group=group)
+                updated = torch.empty_like(bias_before)
+                for index, module in enumerate(modules):
+                    estimate = estimate_qb_bias(
+                        histograms[index],
+                        token_counts[index],
+                        bias_before[index],
+                        top_k=module.topk,
+                    )
+                    updated[index].copy_(estimate.bias)
+                    controller_metrics[index] = {
+                        "controller": "kimi_qb",
+                        "aggregation_scope": "global_batch",
+                        "estimator": "pooled_histogram",
+                        "histogram_bins": config.qb_histogram_bins,
+                        "global_valid_tokens": int(token_counts[index].item()),
+                        "target_load": float(estimate.target_load.item()),
+                        "histogram_lower_bound": float(estimate.lower_bound.item()),
+                        "histogram_bin_width": float(estimate.bin_width.item()),
+                        "selected_bin": [int(v) for v in estimate.selected_bin.cpu().tolist()],
+                        "count_before_bin": [int(v) for v in estimate.count_before_bin.cpu().tolist()],
+                        "selected_bin_count": [int(v) for v in estimate.selected_bin_count.cpu().tolist()],
+                    }
+            elif config.arm == "id_requested":
                 selected = controller_input.clone()
-                if torch.distributed.is_available() and torch.distributed.is_initialized():
+                if distributed:
                     torch.distributed.all_reduce(selected, group=group)
-                direction = torch.sign(
-                    selected.sum(dim=-1, keepdim=True)
-                    - selected * selected.shape[-1]
-                )
+                updated = torch.empty_like(bias_before)
+                for index, module in enumerate(modules):
+                    result = update_id_bias(
+                        selected[index],
+                        bias_before[index],
+                        module._moe_bench_id_previous_error,
+                        integral_gain=config.id_integral_gain,
+                        derivative_gain=config.id_derivative_gain,
+                    )
+                    updated[index].copy_(result.bias)
+                    if result.update_applied:
+                        module._moe_bench_id_previous_error.copy_(result.error)
+                    controller_metrics[index] = {
+                        "controller": "id_balancing_requested",
+                        "input_signal": "requested",
+                        "target_load": float(result.target_load.item()),
+                        "normalized_error": (
+                            None
+                            if result.error is None
+                            else [float(v) for v in result.error.cpu().tolist()]
+                        ),
+                        "delta_error": [float(v) for v in result.delta_error.cpu().tolist()],
+                        "derivative_gate": [bool(v) for v in result.derivative_gate.cpu().tolist()],
+                        "integral_gain": config.id_integral_gain,
+                        "derivative_gain": config.id_derivative_gain,
+                        "update_applied": result.update_applied,
+                    }
             else:
-                # Rank-local error signs, then average the sign actions so
-                # replicated bias state stays synchronized without sharing
-                # the raw count vector. This is a distinct control law, not a
-                # communication-free local controller.
-                direction = torch.sign(
-                    controller_input.sum(dim=-1, keepdim=True)
-                    - controller_input * controller_input.shape[-1]
-                ).to(dtype=bias_before.dtype)
-                if torch.distributed.is_available() and torch.distributed.is_initialized():
-                    torch.distributed.all_reduce(direction, group=group)
-                    direction.div_(torch.distributed.get_world_size(group=group))
+                if config.scope == "global":
+                    selected = controller_input.clone()
+                    if distributed:
+                        torch.distributed.all_reduce(selected, group=group)
+                    direction = torch.sign(
+                        selected.sum(dim=-1, keepdim=True)
+                        - selected * selected.shape[-1]
+                    )
+                else:
+                    # Rank-local error signs, then average the sign actions so
+                    # replicated bias state stays synchronized without sharing
+                    # the raw count vector.
+                    direction = torch.sign(
+                        controller_input.sum(dim=-1, keepdim=True)
+                        - controller_input * controller_input.shape[-1]
+                    ).to(dtype=bias_before.dtype)
+                    if distributed:
+                        torch.distributed.all_reduce(direction, group=group)
+                        direction.div_(torch.distributed.get_world_size(group=group))
 
-            updated = bias_before + direction.to(bias_before.dtype) * (
-                config_obj.moe_router_bias_update_rate
-            )
+                updated = bias_before + direction.to(bias_before.dtype) * (
+                    config_obj.moe_router_bias_update_rate
+                )
             for index, module in enumerate(modules):
                 module.expert_bias.copy_(updated[index])
                 _emit_record(
@@ -451,12 +679,16 @@ def install() -> None:
                     bias_before[index],
                     updated[index],
                     int(batch_tokens_list[index]),
+                    controller_metrics[index],
                 )
                 # Consume the per-global-batch accumulators; the framework
                 # owns local_tokens_per_expert's reset contract.
                 module._mb_requested_counts = None
                 module._mb_capacity_counts = None
                 module._mb_batch_tokens = 0
+                if config.arm == "qb":
+                    module._moe_bench_qb_histogram.zero_()
+                    module._moe_bench_qb_token_count.zero_()
 
         finalize_module._update_router_expert_bias = update_router_bias
 
@@ -473,6 +705,11 @@ def install() -> None:
             "scope": config.scope,
             "run_id": config.run_id,
             "seed": config.seed,
+            "method_parameters": {
+                "histogram_bins": config.qb_histogram_bins,
+                "integral_gain": config.id_integral_gain,
+                "derivative_gain": config.id_derivative_gain,
+            },
         }
         config.telemetry_dir.mkdir(parents=True, exist_ok=True)
         (config.telemetry_dir / "adapter_runtime.json").write_text(

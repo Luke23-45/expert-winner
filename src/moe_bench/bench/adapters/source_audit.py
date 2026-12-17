@@ -45,8 +45,14 @@ SOURCE_ANCHORS: tuple[SourceAnchor, ...] = (
             "_apply_expert_bias",
             "local_tokens_per_expert",
             "apply_router_token_dropping",
+            "apply_z_loss",
+            "self.quantile_balancing",
+            "precomputed_indices",
             "expert_bias",
             "sigmoid",
+            "def quantile_balancing",
+            "topk_routing_with_score_function",
+            "tp_dp_cp_group",
         ),
         "router hook surface: routing, bias application, post-drop counters, "
         "and the pinned sigmoid score function (expert bias requires it)",
@@ -61,10 +67,21 @@ SOURCE_ANCHORS: tuple[SourceAnchor, ...] = (
         "capacity arithmetic and the pinned probs drop policy",
     ),
     SourceAnchor(
+        "megatron/core/transformer/transformer_config.py",
+        (
+            "moe_router_enable_expert_bias",
+            "moe_router_load_balancing_type",
+            "moe_router_score_function",
+        ),
+        "configuration fields used to provision persistent controller bias and route mode",
+    ),
+    SourceAnchor(
         "megatron/core/distributed/finalize_model_grads.py",
         (
             "_update_router_expert_bias",
             "expert_bias",
+            "config.moe_router_enable_expert_bias",
+            "reset_model_temporary_tensors",
         ),
         "the global-batch bias update boundary the adapter replaces",
     ),
