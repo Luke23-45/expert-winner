@@ -7,12 +7,16 @@ import dataclasses
 import pytest
 
 from moe_bench.bench.launch_builder import (
+    FLAG_AUX_LOSS_COEFF,
     FLAG_BIAS_UPDATE_RATE,
     FLAG_CAPACITY_FACTOR,
+    FLAG_ENABLE_EXPERT_BIAS,
+    FLAG_LOAD_BALANCING_TYPE,
     FLAG_NUM_EXPERTS,
     FLAG_ROUTER_TOPK,
     FLAG_SCORE_FUNCTION,
     FLAG_SEED,
+    FLAG_SEQ_LENGTH,
     FLAG_TOKENIZER_MODEL,
     FLAG_TRAIN_SAMPLES,
     LaunchConfig,
@@ -117,8 +121,13 @@ def test_primary_stress_command_is_fully_frozen(env_paths, tmp_path):
     joined = dict(zip(argv, argv[1:]))
     assert joined[FLAG_NUM_EXPERTS] == "8"
     assert joined[FLAG_ROUTER_TOPK] == "2"
+    assert joined[FLAG_SEQ_LENGTH] == "2048"
+    assert "--sequence-length" not in argv
     assert joined[FLAG_CAPACITY_FACTOR] == "0.75"
     assert joined[FLAG_SCORE_FUNCTION] == "sigmoid"
+    assert joined[FLAG_LOAD_BALANCING_TYPE] == "none"
+    assert joined[FLAG_AUX_LOSS_COEFF] == "0.0"
+    assert FLAG_ENABLE_EXPERT_BIAS in argv
     assert joined[FLAG_SEED] == "1"
     assert joined[FLAG_BIAS_UPDATE_RATE] == "0.001"
     assert joined[FLAG_TRAIN_SAMPLES] == "2"  # 4096 // 2048
@@ -132,6 +141,7 @@ def test_disabled_cell_omits_capacity_and_runs_no_controller(env_paths, tmp_path
         plan, _cell_by_arm(plan, "M0", "disabled"), _config(env_paths)
     )
     assert FLAG_CAPACITY_FACTOR not in command["argv"]
+    assert FLAG_ENABLE_EXPERT_BIAS not in command["argv"]
     assert command["signal"] == "none"
     assert command["env"]["MOE_BENCH_ARM"] == "none"
 
@@ -242,3 +252,112 @@ def test_validate_requires_bin_and_idx_beside_the_prefix(env_paths, tmp_path):
     (tmp_path / "partial.bin").write_text("bin\n", encoding="utf-8")
     with pytest.raises(BenchError, match="partial.idx"):
         _config(env_paths, data_train_prefix=partial).validate()
+
+
+def test_owned_and_denied_routing_flags_including_equals_syntax(env_paths, tmp_path):
+    plan = _complete_plan(tmp_path)
+    for flag in (
+        FLAG_LOAD_BALANCING_TYPE,
+        f"{FLAG_AUX_LOSS_COEFF}=0.01",
+        FLAG_ENABLE_EXPERT_BIAS,
+    ):
+        with pytest.raises(BenchError, match="owned by the builder"):
+            build_run_command(
+                plan,
+                _cell_by_arm(plan, "M3", "stress_075"),
+                _config(env_paths, extra_args=(flag,)),
+            )
+    for flag in (
+        "--moe-router-pre-softmax",
+        "--moe-router-num-groups=2",
+        "--moe-router-group-topk",
+        "--moe-enable-routing-replay",
+        "--moe-router-force-load-balancing",
+        "--moe-router-force-biased=0.1",
+    ):
+        with pytest.raises(BenchError, match="denied"):
+            build_run_command(
+                plan,
+                _cell_by_arm(plan, "M3", "stress_075"),
+                _config(env_paths, extra_args=(flag,)),
+            )
+
+
+def test_m4_and_m6_build_commands_and_reject_local_scope_or_bad_gains(env_paths, tmp_path):
+    protocol = dataclasses.replace(
+        default_protocol(
+            seeds=(1,),
+            arm_ids=("M0", "M2", "M3", "M4"),
+            capacity_names=("disabled", "stress_075"),
+            token_budget=4096,
+            data_manifest_sha256="a" * 64,
+            seed_provenance="power-calculated",
+            gated_arms=("M4",),
+        ),
+    )
+    m4_plan = write_plan(protocol, tmp_path / "m4_plan.json")
+    cmd_m4 = build_run_command(
+        m4_plan, _cell_by_arm(m4_plan, "M4", "stress_075"), _config(env_paths)
+    )
+    assert cmd_m4["signal"] == "qb"
+    assert cmd_m4["env"]["MOE_BENCH_ARM"] == "qb"
+    assert cmd_m4["env"]["MOE_BENCH_QB_HISTOGRAM_BINS"] == "1000"
+    assert FLAG_ENABLE_EXPERT_BIAS in cmd_m4["argv"]
+    with pytest.raises(BenchError, match="scope factor"):
+        build_run_command(
+            m4_plan,
+            _cell_by_arm(m4_plan, "M4", "stress_075"),
+            _config(env_paths, scope="local"),
+        )
+
+    m6_base_params = {
+        k: v for k, v in protocol.arm_params.items() if k != "M4"
+    }
+    m6_protocol = dataclasses.replace(
+        protocol,
+        arm_ids=("M0", "M2", "M3", "M6"),
+        arm_params={
+            **m6_base_params,
+            "M6": {
+                "algorithm_version": "id_balancing_v2",
+                "input_signal": "requested",
+                "aggregation_scope": "global_training_step",
+                "reduction_group": "pinned_tp_dp_cp",
+                "error_definition": "(mean_count_minus_count)_over_mean_count",
+                "derivative_gate": "previous_error_times_delta_positive",
+                "bias_centering": "zero_mean",
+                "empty_batch": "preserve_state",
+                "update_interval": "global_training_step",
+                "integral_gain": 0.006,
+                "derivative_gain": 0.006,
+                "bias_init": "zero",
+                "previous_error_init": "zero",
+                "gate_passed": True,
+            },
+        },
+    )
+    m6_plan = write_plan(m6_protocol, tmp_path / "m6_plan.json")
+    cmd_m6 = build_run_command(
+        m6_plan, _cell_by_arm(m6_plan, "M6", "stress_075"), _config(env_paths)
+    )
+    assert cmd_m6["signal"] == "id_requested"
+    assert cmd_m6["env"]["MOE_BENCH_ID_INTEGRAL_GAIN"] == "0.006"
+    assert cmd_m6["env"]["MOE_BENCH_ID_DERIVATIVE_GAIN"] == "0.006"
+    assert FLAG_ENABLE_EXPERT_BIAS in cmd_m6["argv"]
+
+    # Raw dict passed to build_run_command must also reject bool/(0,0) gains.
+    import copy
+
+    bad_plan = copy.deepcopy(m6_plan)
+    bad_plan["protocol"]["arm_params"]["M6"]["integral_gain"] = True
+    with pytest.raises(BenchError, match="numeric"):
+        build_run_command(
+            bad_plan, _cell_by_arm(m6_plan, "M6", "stress_075"), _config(env_paths)
+        )
+    bad_zero = copy.deepcopy(m6_plan)
+    bad_zero["protocol"]["arm_params"]["M6"]["integral_gain"] = 0.0
+    bad_zero["protocol"]["arm_params"]["M6"]["derivative_gain"] = 0.0
+    with pytest.raises(BenchError, match="positive"):
+        build_run_command(
+            bad_zero, _cell_by_arm(m6_plan, "M6", "stress_075"), _config(env_paths)
+        )

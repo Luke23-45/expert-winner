@@ -93,12 +93,13 @@ def validate_record(row: Mapping, *, experts: int, top_k: int) -> None:
     ):
         if required not in row:
             raise BenchError(f"telemetry row missing {required!r}.")
-    if row["schema_version"] not in SUPPORTED_TELEMETRY_SCHEMA_VERSIONS:
+    schema_version = row["schema_version"]
+    if type(schema_version) is not int or schema_version not in SUPPORTED_TELEMETRY_SCHEMA_VERSIONS:
         raise BenchError(
-            f"telemetry schema version {row['schema_version']!r} != "
+            f"telemetry schema version {schema_version!r} != "
             f"one of {sorted(SUPPORTED_TELEMETRY_SCHEMA_VERSIONS)}."
         )
-    if row["schema_version"] >= 2:
+    if schema_version >= 2:
         if "controller_metrics" not in row:
             raise BenchError("schema version 2 telemetry requires controller_metrics.")
         if row["controller_metrics"] is not None and not isinstance(
@@ -249,6 +250,8 @@ def make_record(
     admitted_array = _count_vector(admitted, experts, "admitted")
     if len(bias_before) != experts or len(bias_after) != experts:
         raise BenchError("bias vectors must have one entry per expert.")
+    if controller_metrics is not None and not isinstance(controller_metrics, Mapping):
+        raise BenchError("controller_metrics must be an object or null.")
     if capacity is None:
         capacity_rows = None
         rejected = None
@@ -351,10 +354,14 @@ class RoutingTelemetryWriter:
 def iter_telemetry(path: str | Path) -> Iterator[dict]:
     """Strictly iterate a telemetry JSONL file (schema version checked)."""
     for row in jsonlio.iter_jsonl(path):
-        if row.get("schema_version") not in SUPPORTED_TELEMETRY_SCHEMA_VERSIONS:
+        schema_version = row.get("schema_version")
+        if (
+            type(schema_version) is not int
+            or schema_version not in SUPPORTED_TELEMETRY_SCHEMA_VERSIONS
+        ):
             raise BenchError(
                 f"telemetry file {path} has schema version "
-                f"{row.get('schema_version')!r}; supported versions are "
+                f"{schema_version!r}; supported versions are "
                 f"{sorted(SUPPORTED_TELEMETRY_SCHEMA_VERSIONS)}."
             )
         yield row

@@ -86,6 +86,25 @@ SOURCE_ANCHORS: tuple[SourceAnchor, ...] = (
         "the global-batch bias update boundary the adapter replaces",
     ),
     SourceAnchor(
+        "megatron/core/transformer/module.py",
+        (
+            "def mark_keep_in_fp32",
+            "keep_in_fp32",
+            "convert_module_to_dtype_except_fp32_marked",
+        ),
+        "the fp32-buffer protection helper for Float16Module",
+    ),
+    SourceAnchor(
+        "megatron/core/optimizer/optimizer.py",
+        (
+            "class ChainedOptimizer",
+            "class MixedPrecisionOptimizer",
+            "class FP32Optimizer",
+            "def step(",
+        ),
+        "the optimizer step boundary used to detect skipped iterations",
+    ),
+    SourceAnchor(
         "megatron/core/transformer/mlp.py",
         (
             "per_token_scale",

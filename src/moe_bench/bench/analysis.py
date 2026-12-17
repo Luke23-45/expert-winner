@@ -20,6 +20,7 @@ separately; nothing here combines them into a weighted score.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -36,6 +37,7 @@ from moe_bench.bench.protocol import (
     RunCell,
     load_plan,
 )
+from moe_bench.bench.telemetry import TELEMETRY_DIR_NAME, iter_telemetry
 from moe_bench.data import jsonlio
 from moe_bench.data.errors import BenchError
 
@@ -44,6 +46,30 @@ logger = logging.getLogger(__name__)
 SUMMARY_FILENAME = "summary.json"
 ANALYSIS_FILENAME = "analysis.json"
 REPORT_FILENAME = "report.md"
+SKIPPED_ITERATIONS_RE = re.compile(r"skipped iterations?\s*[:=]?\s*(\d+)", re.IGNORECASE)
+
+
+def _check_run_has_no_skipped_steps(run_dir: Path, cell_id: str) -> None:
+    """Enforce zero skipped optimizer iterations on succeeded runs."""
+    for log_path in (run_dir / "logs" / "stdout.log", run_dir / "stdout.log"):
+        if log_path.is_file():
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+            counts = [int(value) for value in SKIPPED_ITERATIONS_RE.findall(text)]
+            if max(counts, default=0) > 0:
+                raise BenchError(
+                    f"run {cell_id} reported {max(counts)} skipped optimizer iterations; "
+                    "skipped steps invalidate paired comparison."
+                )
+    telemetry_dir = run_dir / TELEMETRY_DIR_NAME
+    if telemetry_dir.is_dir():
+        for path in sorted(telemetry_dir.glob("rank*.jsonl")):
+            for row in iter_telemetry(path):
+                metrics = row.get("controller_metrics")
+                if isinstance(metrics, Mapping) and metrics.get("optimizer_update_applied") is False:
+                    raise BenchError(
+                        f"run {cell_id} recorded a skipped optimizer update in {path.name} "
+                        f"(step={row.get('step')}); skipped steps invalidate paired comparison."
+                    )
 
 
 def load_run_inventory(plan: Mapping, run_root: Path) -> dict:
@@ -166,7 +192,9 @@ def analyze_plan(plan_path: Path, run_root: Path, *, out_dir: Path | None = None
                 f"run {cell['cell_id']} succeeded without a summary.json; "
                 "completed runs must record their primary outcome."
             )
-        summary = jsonlio.read_json(Path(run_root) / cell["cell_id"] / SUMMARY_FILENAME)
+        run_dir = Path(run_root) / cell["cell_id"]
+        _check_run_has_no_skipped_steps(run_dir, cell["cell_id"])
+        summary = jsonlio.read_json(run_dir / SUMMARY_FILENAME)
         value = summary.get("validation_nll")
         if not isinstance(value, (int, float)) or isinstance(value, bool) or not np.isfinite(value):
             raise BenchError(

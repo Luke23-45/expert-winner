@@ -151,3 +151,93 @@ def test_malformed_payloads_fail_with_typed_errors():
         )
     with pytest.raises(BenchError, match="malformed"):
         RunCell.from_dict({"cell_id": "x"})
+
+
+def test_m4_and_m6_contract_validation_and_hash_sensitivity():
+    import dataclasses
+
+    m4_base = default_protocol(
+        seeds=(1,),
+        arm_ids=("M0", "M2", "M3", "M4"),
+        gated_arms=("M4",),
+    )
+    assert m4_base.arm_params["M4"]["histogram_bins"] == 1000
+    m4_other_bins = dataclasses.replace(
+        m4_base,
+        arm_params={
+            **m4_base.arm_params,
+            "M4": {**m4_base.arm_params["M4"], "histogram_bins": 500},
+        },
+    )
+    m4_other_bins.validate()
+    assert protocol_hash_of(m4_base) != protocol_hash_of(m4_other_bins)
+
+    for bad_m4 in (
+        {**m4_base.arm_params["M4"], "score_space": "softmax"},
+        {**m4_base.arm_params["M4"], "histogram_bins": 0},
+        {**m4_base.arm_params["M4"], "histogram_bins": True},
+    ):
+        bad = dataclasses.replace(
+            m4_base, arm_params={**m4_base.arm_params, "M4": bad_m4}
+        )
+        with pytest.raises(BenchError, match="M4 gate"):
+            bad.validate()
+
+    # M6 defaults have None gains so gated_arms=("M6",) must fail until gains are frozen.
+    with pytest.raises(BenchError, match="M6-R gate requires frozen numeric"):
+        default_protocol(
+            seeds=(1,),
+            arm_ids=("M0", "M2", "M3", "M6"),
+            gated_arms=("M6",),
+        )
+
+    m6_base = default_protocol(
+        seeds=(1,),
+        arm_ids=("M0", "M2", "M3"),
+    )
+    m6_params_valid = {
+        **m6_base.arm_params,
+        "M6": {
+            "algorithm_version": "id_balancing_v2",
+            "input_signal": "requested",
+            "aggregation_scope": "global_training_step",
+            "reduction_group": "pinned_tp_dp_cp",
+            "error_definition": "(mean_count_minus_count)_over_mean_count",
+            "derivative_gate": "previous_error_times_delta_positive",
+            "bias_centering": "zero_mean",
+            "empty_batch": "preserve_state",
+            "update_interval": "global_training_step",
+            "integral_gain": 0.006,
+            "derivative_gain": 0.006,
+            "bias_init": "zero",
+            "previous_error_init": "zero",
+            "gate_passed": True,
+        },
+    }
+    m6_proto = dataclasses.replace(
+        m6_base,
+        arm_ids=("M0", "M2", "M3", "M6"),
+        arm_params=m6_params_valid,
+    )
+    m6_proto.validate()
+    m6_diff_gain = dataclasses.replace(
+        m6_proto,
+        arm_params={
+            **m6_params_valid,
+            "M6": {**m6_params_valid["M6"], "integral_gain": 0.01},
+        },
+    )
+    m6_diff_gain.validate()
+    assert protocol_hash_of(m6_proto) != protocol_hash_of(m6_diff_gain)
+
+    for bad_m6 in (
+        {**m6_params_valid["M6"], "input_signal": "admitted"},
+        {**m6_params_valid["M6"], "integral_gain": True},
+        {**m6_params_valid["M6"], "integral_gain": -0.1},
+        {**m6_params_valid["M6"], "integral_gain": 0.0, "derivative_gain": 0.0},
+    ):
+        bad = dataclasses.replace(
+            m6_proto, arm_params={**m6_params_valid, "M6": bad_m6}
+        )
+        with pytest.raises(BenchError, match="M6-R"):
+            bad.validate()

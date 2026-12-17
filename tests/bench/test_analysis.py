@@ -182,3 +182,59 @@ def test_bootstrap_p_values_are_well_formed(analyzed):
         if effect["status"] == "ok":
             assert 0.0 <= effect["p_value_bootstrap"] <= 1.0
             assert 0.0 <= item["p_value_holm"] <= 1.0
+
+
+def test_succeeded_run_with_skipped_steps_fails_analysis(tmp_path):
+    from moe_bench.bench.telemetry import RoutingTelemetryWriter, make_record
+
+    protocol = _bootstrap_free_protocol()
+    plan_path = tmp_path / "plan.json"
+    plan = write_plan(protocol, plan_path)
+    run_root = tmp_path / "runs"
+    for index, cell in enumerate(plan["cells"]):
+        run_dir = prepare_run_dir(run_root, cell["cell_id"], plan)
+        launch([sys.executable, "-c", "pass"], run_dir)
+        (run_dir / "summary.json").write_text('{"validation_nll": 2.0}', encoding="utf-8")
+        if index == 0:
+            tel_dir = run_dir / "telemetry"
+            tel_dir.mkdir(parents=True, exist_ok=True)
+            writer = RoutingTelemetryWriter(
+                tel_dir / "rank00000.jsonl", experts=8, top_k=2
+            )
+            writer.write(
+                make_record(
+                    run_id=cell["cell_id"],
+                    seed=cell["seed"],
+                    arm=cell["arm_id"],
+                    step=1,
+                    layer_id=1,
+                    scope="global",
+                    controller_input="requested",
+                    batch_tokens=8,
+                    top_k=2,
+                    requested=[2] * 8,
+                    admitted=[2] * 8,
+                    capacity=None,
+                    bias_before=[0.0] * 8,
+                    bias_after=[0.0] * 8,
+                    controller_metrics={"optimizer_update_applied": False},
+                )
+            )
+            writer.finish()
+    with pytest.raises(BenchError, match="skipped optimizer"):
+        analyze_plan(plan_path, run_root)
+
+    # Also catch skipped iterations reported in stdout.log.
+    run_root2 = tmp_path / "runs2"
+    plan2_path = tmp_path / "plan2.json"
+    plan2 = write_plan(protocol, plan2_path)
+    for index, cell in enumerate(plan2["cells"]):
+        run_dir = prepare_run_dir(run_root2, cell["cell_id"], plan2)
+        launch([sys.executable, "-c", "pass"], run_dir)
+        (run_dir / "summary.json").write_text('{"validation_nll": 2.0}', encoding="utf-8")
+        if index == 0:
+            (run_dir / "logs" / "stdout.log").write_text(
+                "iteration 1/10 | skipped iterations: 1\n", encoding="utf-8"
+            )
+    with pytest.raises(BenchError, match="skipped optimizer"):
+        analyze_plan(plan2_path, run_root2)

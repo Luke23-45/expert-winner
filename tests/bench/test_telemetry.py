@@ -261,3 +261,51 @@ def test_no_drop_row_enforces_conservation_even_with_matching_counts():
     # construction time through its internal validation.
     with pytest.raises(BenchError, match="no-drop rows"):
         make_record(**undercounted_kwargs)
+
+
+def test_schema_v2_controller_metrics_and_v1_backward_compatibility(tmp_path):
+    row_v2 = make_record(
+        run_id="cell",
+        seed=17,
+        arm="M4",
+        step=0,
+        layer_id=0,
+        scope="global",
+        controller_input="score_margin",
+        batch_tokens=8,
+        top_k=2,
+        requested=[2] * 8,
+        admitted=[2] * 8,
+        capacity=None,
+        bias_before=[0.0] * 8,
+        bias_after=[0.0] * 8,
+        controller_metrics={"controller": "kimi_qb", "optimizer_update_applied": True},
+    )
+    assert row_v2["schema_version"] == 2
+    validate_record(row_v2, experts=8, top_k=2)
+
+    missing_metrics = dict(row_v2)
+    del missing_metrics["controller_metrics"]
+    with pytest.raises(BenchError, match="requires controller_metrics"):
+        validate_record(missing_metrics, experts=8, top_k=2)
+
+    bool_sv = dict(row_v2, schema_version=True)
+    with pytest.raises(BenchError, match="schema version"):
+        validate_record(bool_sv, experts=8, top_k=2)
+
+    # Legacy schema v1 rows without controller_metrics must still be readable.
+    row_v1 = dict(row_v2)
+    row_v1["schema_version"] = 1
+    del row_v1["controller_metrics"]
+    validate_record(row_v1, experts=8, top_k=2)
+
+    import json
+
+    v1_path = tmp_path / "v1.jsonl"
+    v1_path.write_text(json.dumps(row_v1) + "\n", encoding="utf-8")
+    assert len(list(iter_telemetry(v1_path))) == 1
+
+    bad_bool_path = tmp_path / "bad_bool.jsonl"
+    bad_bool_path.write_text(json.dumps(bool_sv) + "\n", encoding="utf-8")
+    with pytest.raises(BenchError, match="schema version"):
+        list(iter_telemetry(bad_bool_path))

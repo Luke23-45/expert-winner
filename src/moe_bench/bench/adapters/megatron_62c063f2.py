@@ -52,6 +52,7 @@ from moe_bench.bench.controllers.quantile_balancing import (
 from moe_bench.bench.telemetry import (
     RoutingTelemetryWriter,
     make_record,
+    validate_record,
 )
 from moe_bench.data import hashing
 from moe_bench.data.errors import BenchError
@@ -239,6 +240,8 @@ def _accumulate(module: Any, attr: str, value: torch.Tensor) -> None:
 _WRITER: RoutingTelemetryWriter | None = None
 _CONFIG: AdapterConfig | None = None
 _UPDATE_COUNTER = {"step": 0}
+_PENDING_RECORDS: list[dict[str, Any]] = []
+_IN_OPTIMIZER_STEP = False
 
 
 def _config() -> AdapterConfig:
@@ -263,7 +266,7 @@ def _get_writer(module: Any) -> RoutingTelemetryWriter:
     return _WRITER
 
 
-def _emit_record(
+def _build_record(
     module: Any,
     step: int,
     requested: torch.Tensor | None,
@@ -273,8 +276,8 @@ def _emit_record(
     bias_after: torch.Tensor,
     batch_tokens: int,
     controller_metrics: Mapping[str, Any] | None = None,
-) -> None:
-    """Persist one schema-validated rank-local row; no telemetry collective."""
+) -> dict[str, Any]:
+    """Build one schema-validated rank-local row; no telemetry collective."""
     config = _config()
     requested_rows = (
         None if requested is None else [int(v) for v in requested.detach().cpu().tolist()]
@@ -288,7 +291,7 @@ def _emit_record(
     layer = getattr(module, "layer_number", None)
     if layer is None:
         layer = 0
-    row = make_record(
+    return make_record(
         run_id=config.run_id,
         seed=config.seed,
         arm=config.arm,
@@ -308,14 +311,111 @@ def _emit_record(
         bias_after=[float(v) for v in bias_after.detach().cpu().tolist()],
         controller_metrics=controller_metrics,
     )
-    _get_writer(module).write(row)
+
+
+def _stage_record(module: Any, row: dict[str, Any]) -> None:
+    _PENDING_RECORDS.append({"module": module, "row": row})
+
+
+def _sync_update_successful(update_successful: bool) -> bool:
+    if not (torch.distributed.is_available() and torch.distributed.is_initialized()):
+        return update_successful
+    try:
+        from megatron.core import parallel_state
+
+        mp_group = parallel_state.get_model_parallel_group(check_initialized=False)
+    except Exception:
+        mp_group = None
+    if mp_group is not None and torch.distributed.get_world_size(group=mp_group) > 1:
+        device = torch.cuda.current_device() if torch.cuda.is_available() else "cpu"
+        flag = torch.tensor(
+            [1 if update_successful else 0], dtype=torch.int64, device=device
+        )
+        torch.distributed.all_reduce(
+            flag, op=torch.distributed.ReduceOp.MIN, group=mp_group
+        )
+        return bool(int(flag.item()))
+    return update_successful
+
+
+def _resolve_pending_records(
+    update_successful: bool | None,
+    *,
+    raise_on_skip: bool = True,
+) -> int:
+    """Persist staged telemetry with optimizer outcome; fail closed on skipped steps.
+
+    Protocol policy (``protocol.yaml``) invalidates any run with skipped
+    optimizer iterations rather than silently dropping telemetry or resuming
+    paired comparisons. Staged rows are therefore always written (preserving
+    the skip record) before raising :class:`BenchError` on ``False``.
+    """
+    pending = _PENDING_RECORDS[:]
+    _PENDING_RECORDS.clear()
+    for entry in pending:
+        module = entry["module"]
+        row = dict(entry["row"])
+        metrics = dict(row["controller_metrics"] or {})
+        metrics["optimizer_update_applied"] = (
+            None if update_successful is None else bool(update_successful)
+        )
+        row["controller_metrics"] = metrics
+        validate_record(
+            row,
+            experts=int(module.config.num_moe_experts),
+            top_k=int(module.topk),
+        )
+        _get_writer(module).write(row)
+
+    if update_successful is False and raise_on_skip:
+        flush()
+        raise BenchError(
+            "optimizer step skipped (update_successful=False); run invalidated "
+            "for paired comparison (skipped-step telemetry preserved)."
+        )
+    return len(pending)
+
+
+def _wrap_optimizer_classes(optimizer_module: Any) -> None:
+    """Install skipped-step detection on Megatron optimizer classes."""
+    for class_name in (
+        "ChainedOptimizer",
+        "MixedPrecisionOptimizer",
+        "FP32Optimizer",
+    ):
+        opt_cls = getattr(optimizer_module, class_name, None)
+        if opt_cls is None or getattr(opt_cls, "_moe_bench_step_wrapped", False):
+            continue
+        original_step = opt_cls.step
+
+        def guarded_step(self, *args, _orig=original_step, **kwargs):
+            global _IN_OPTIMIZER_STEP
+            if _IN_OPTIMIZER_STEP:
+                return _orig(self, *args, **kwargs)
+            _IN_OPTIMIZER_STEP = True
+            try:
+                result = _orig(self, *args, **kwargs)
+            finally:
+                _IN_OPTIMIZER_STEP = False
+            update_successful = _sync_update_successful(
+                bool(result[0]) if result else False
+            )
+            _resolve_pending_records(update_successful, raise_on_skip=True)
+            return result
+
+        opt_cls.step = guarded_step
+        opt_cls._moe_bench_step_wrapped = True
 
 
 def collect_router_modules(model: list, get_wrapped: Any) -> list:
     result = []
     for chunk in model:
         for module in get_wrapped(chunk, "modules")():
-            if getattr(module, "expert_bias", None) is not None and module.training:
+            if (
+                getattr(module, "expert_bias", None) is not None
+                and module.training
+                and not getattr(module, "frozen_expert_bias", False)
+            ):
                 result.append(module)
     return result
 
@@ -342,7 +442,11 @@ def install() -> None:
     router_module = importlib.import_module("megatron.core.transformer.moe.router")
     moe_utils = importlib.import_module("megatron.core.transformer.moe.moe_utils")
     finalize_module = importlib.import_module("megatron.core.distributed.finalize_model_grads")
+    transformer_module = importlib.import_module("megatron.core.transformer.module")
+    optimizer_module = importlib.import_module("megatron.core.optimizer.optimizer")
     from megatron.core.utils import get_attr_wrapped_model
+
+    mark_keep_in_fp32 = transformer_module.mark_keep_in_fp32
 
     RouterClass = router_module.TopKRouter
     if getattr(RouterClass, "_moe_bench_adapter_installed", False):
@@ -389,9 +493,17 @@ def install() -> None:
                 persistent=False,
             )
         elif config.arm == "id_requested":
+            if self.expert_bias is None:
+                raise RuntimeError("M6-R requires the pinned router expert_bias state buffer.")
+            previous_error = torch.zeros(
+                self.config.num_moe_experts,
+                dtype=torch.float32,
+                device=self.expert_bias.device,
+            )
+            mark_keep_in_fp32(previous_error)
             self.register_buffer(
                 "_moe_bench_id_previous_error",
-                torch.zeros_like(self.expert_bias),
+                previous_error,
                 persistent=True,
             )
 
@@ -468,7 +580,7 @@ def install() -> None:
 
     def drop_with_request_capture(routing_probs, routing_map, *args, **kwargs):
         active = _ACTIVE_ROUTER.get()
-        if active is not None and torch.is_grad_enabled():
+        if active is not None and active[0].training and torch.is_grad_enabled():
             module, padding_mask = active
             factor = module.config.moe_expert_capacity_factor
             if factor is not None:
@@ -513,7 +625,8 @@ def install() -> None:
                 "enabling fused paths (benchmark protocol section 13.3)"
             )
         if (
-            torch.is_grad_enabled()
+            self.training
+            and torch.is_grad_enabled()
             and self.config.moe_expert_capacity_factor is None
             and config.arm in CONTROLLER_ARMS
         ):
@@ -542,6 +655,11 @@ def install() -> None:
     if config.arm in CONTROLLER_ARMS:
 
         def update_router_bias(model, config_obj, tp_dp_cp_group=None):
+            if _PENDING_RECORDS:
+                raise RuntimeError(
+                    "previous router update was never resolved by optimizer.step(); "
+                    "cannot stage a second update."
+                )
             modules = collect_router_modules(model, get_attr_wrapped_model)
             if not modules:
                 return
@@ -603,6 +721,11 @@ def install() -> None:
                     controller_metrics[index] = {
                         "controller": "kimi_qb",
                         "aggregation_scope": "global_batch",
+                        "reduction_group": "tp_dp_cp",
+                        "count_semantics": "tp_dp_cp_group_total",
+                        "sequence_parallel": bool(
+                            getattr(module.config, "sequence_parallel", False)
+                        ),
                         "estimator": "pooled_histogram",
                         "histogram_bins": config.qb_histogram_bins,
                         "global_valid_tokens": int(token_counts[index].item()),
@@ -632,6 +755,11 @@ def install() -> None:
                     controller_metrics[index] = {
                         "controller": "id_balancing_requested",
                         "input_signal": "requested",
+                        "reduction_group": "tp_dp_cp",
+                        "count_semantics": "tp_dp_cp_group_total",
+                        "sequence_parallel": bool(
+                            getattr(module.config, "sequence_parallel", False)
+                        ),
                         "target_load": float(result.target_load.item()),
                         "normalized_error": (
                             None
@@ -670,7 +798,7 @@ def install() -> None:
                 )
             for index, module in enumerate(modules):
                 module.expert_bias.copy_(updated[index])
-                _emit_record(
+                row = _build_record(
                     module,
                     step,
                     requested_list[index],
@@ -681,6 +809,7 @@ def install() -> None:
                     int(batch_tokens_list[index]),
                     controller_metrics[index],
                 )
+                _stage_record(module, row)
                 # Consume the per-global-batch accumulators; the framework
                 # owns local_tokens_per_expert's reset contract.
                 module._mb_requested_counts = None
@@ -691,6 +820,8 @@ def install() -> None:
                     module._moe_bench_qb_token_count.zero_()
 
         finalize_module._update_router_expert_bias = update_router_bias
+
+    _wrap_optimizer_classes(optimizer_module)
 
     if int(os.environ.get("RANK", "0")) == 0:
         runtime = {
@@ -731,13 +862,15 @@ def _runtime_json(runtime: dict) -> str:
 def flush() -> None:
     """Close the telemetry writer on interpreter shutdown."""
     global _WRITER
-    if _WRITER is None:
-        return
     try:
-        _WRITER.finish()
+        if _PENDING_RECORDS:
+            _resolve_pending_records(None, raise_on_skip=False)
+        if _WRITER is not None:
+            _WRITER.finish()
     except Exception:
         # Shutdown may race partially initialized state; the run directory
         # still records the failure through the launcher's lifecycle.
         logger.exception("telemetry flush failed at shutdown")
     finally:
+        _PENDING_RECORDS.clear()
         _WRITER = None

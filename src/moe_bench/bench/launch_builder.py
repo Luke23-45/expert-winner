@@ -27,6 +27,7 @@ Gate-1 audit or the first smoke run against the pinned checkout disagrees.
 from __future__ import annotations
 
 import logging
+import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,10 +46,13 @@ logger = logging.getLogger(__name__)
 
 FLAG_NUM_EXPERTS = "--num-experts"
 FLAG_ROUTER_TOPK = "--moe-router-topk"
-FLAG_SEQ_LENGTH = "--sequence-length"
+FLAG_SEQ_LENGTH = "--seq-length"
 FLAG_CAPACITY_FACTOR = "--moe-expert-capacity-factor"
 FLAG_SCORE_FUNCTION = "--moe-router-score-function"
 FLAG_SCORE_SIGMOID = "sigmoid"
+FLAG_LOAD_BALANCING_TYPE = "--moe-router-load-balancing-type"
+FLAG_AUX_LOSS_COEFF = "--moe-aux-loss-coeff"
+FLAG_ENABLE_EXPERT_BIAS = "--moe-router-enable-expert-bias"
 FLAG_BIAS_UPDATE_RATE = "--moe-router-bias-update-rate"
 FLAG_DATA_PATH = "--data-path"
 FLAG_TRAIN_DATA_PATH = "--train-data-path"
@@ -67,6 +71,9 @@ OWNED_FLAGS: frozenset[str] = frozenset(
         FLAG_SEQ_LENGTH,
         FLAG_CAPACITY_FACTOR,
         FLAG_SCORE_FUNCTION,
+        FLAG_LOAD_BALANCING_TYPE,
+        FLAG_AUX_LOSS_COEFF,
+        FLAG_ENABLE_EXPERT_BIAS,
         FLAG_BIAS_UPDATE_RATE,
         # --data-path stays owned (rejected in extras) even though the
         # builder no longer emits it: Megatron forbids --data-path
@@ -89,6 +96,12 @@ DENIED_FLAGS: frozenset[str] = frozenset(
         "--mock-data",  # mock data never enters a results table (protocol 4.2)
         "--moe-pad-expert-input-to-capacity",  # changes capacity semantics
         "--moe-router-fusion",  # first validation is the unfused path
+        "--moe-router-pre-softmax",  # protocol pins sigmoid without pre-softmax
+        "--moe-router-num-groups",  # protocol excludes group-limited routing
+        "--moe-router-group-topk",  # protocol excludes group-limited routing
+        "--moe-enable-routing-replay",  # excluded by adapter routing guards
+        "--moe-router-force-load-balancing",  # benchmark override disallowed
+        "--moe-router-force-biased",  # benchmark override disallowed
     }
 )
 
@@ -168,14 +181,15 @@ def _validate_extra_args(extra: Sequence[str]) -> None:
             raise BenchError(
                 f"extra megatron arguments must be flag strings, got {item!r}."
             )
-        if item in OWNED_FLAGS:
+        flag_name = item.split("=", 1)[0]
+        if flag_name in OWNED_FLAGS:
             raise BenchError(
-                f"{item} is owned by the builder (it is protocol-frozen for "
+                f"{flag_name} is owned by the builder (it is protocol-frozen for "
                 "the cell); remove it from --extra-arg."
             )
-        if item in DENIED_FLAGS:
+        if flag_name in DENIED_FLAGS:
             raise BenchError(
-                f"{item} is denied outright: it would invalidate the "
+                f"{flag_name} is denied outright: it would invalidate the "
                 "first-validation contract (benchmark protocol section 13.3)."
             )
 
@@ -245,6 +259,8 @@ def build_run_command(
         FLAG_ROUTER_TOPK, str(model["top_k"]),
         FLAG_SEQ_LENGTH, str(model["sequence_length"]),
         FLAG_SCORE_FUNCTION, FLAG_SCORE_SIGMOID,
+        FLAG_LOAD_BALANCING_TYPE, "none",
+        FLAG_AUX_LOSS_COEFF, "0.0",
         FLAG_TOKENIZER_TYPE, FLAG_TOKENIZER_HF,
         FLAG_TOKENIZER_MODEL, str(config.tokenizer_dir),
         FLAG_TRAIN_DATA_PATH, str(config.data_train_prefix),
@@ -261,6 +277,8 @@ def build_run_command(
         if rate is None:
             raise BenchError(f"arm {arm_id} has no frozen bias_update_rate.")
         base_args += [FLAG_BIAS_UPDATE_RATE, str(rate)]
+    if arm_id in ("M2", "M3", "M4", "M6"):
+        base_args.append(FLAG_ENABLE_EXPERT_BIAS)
     base_args += list(config.extra_args)
 
     script = config.megatron_script or (
@@ -293,10 +311,13 @@ def build_run_command(
     elif arm_id == "M6":
         integral_gain = arm_params.get("integral_gain")
         derivative_gain = arm_params.get("derivative_gain")
-        if not isinstance(integral_gain, (int, float)) or not isinstance(
-            derivative_gain, (int, float)
-        ):
-            raise BenchError("M6 requires frozen integral_gain and derivative_gain values.")
+        gains = (integral_gain, derivative_gain)
+        if any(type(gain) not in (int, float) for gain in gains):
+            raise BenchError("M6 requires frozen numeric integral_gain and derivative_gain values.")
+        if any(not math.isfinite(gain) or gain < 0 for gain in gains):
+            raise BenchError("M6 gains must be finite and nonnegative.")
+        if sum(gains) == 0:
+            raise BenchError("At least one M6 gain must be positive.")
         env["MOE_BENCH_ID_INTEGRAL_GAIN"] = str(integral_gain)
         env["MOE_BENCH_ID_DERIVATIVE_GAIN"] = str(derivative_gain)
     command = {

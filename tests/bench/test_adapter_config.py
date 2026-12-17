@@ -80,3 +80,55 @@ def test_no_drop_identity_fails_closed_on_divergence():
     admitted = torch.tensor([1, 2, 2, 2], dtype=torch.int64)
     with pytest.raises(BenchError, match="no-drop identity violated"):
         assert_no_drop_identity(requested, admitted)
+
+
+def test_config_parses_and_validates_qb_and_id_arms():
+    qb_cfg = config_from_env(
+        _env(MOE_BENCH_ARM="qb", MOE_BENCH_QB_HISTOGRAM_BINS="1000")
+    )
+    assert qb_cfg.arm == "qb"
+    assert qb_cfg.capture_requested is True
+    assert qb_cfg.qb_histogram_bins == 1000
+
+    with pytest.raises(BenchError, match="histogram-bin"):
+        config_from_env(_env(MOE_BENCH_ARM="qb"))
+    with pytest.raises(BenchError, match="cannot be labeled local"):
+        config_from_env(
+            _env(
+                MOE_BENCH_ARM="qb",
+                MOE_BENCH_SCOPE="local",
+                MOE_BENCH_QB_HISTOGRAM_BINS="100",
+            )
+        )
+
+    id_cfg = config_from_env(
+        _env(
+            MOE_BENCH_ARM="id_requested",
+            MOE_BENCH_ID_INTEGRAL_GAIN="0.006",
+            MOE_BENCH_ID_DERIVATIVE_GAIN="0.006",
+        )
+    )
+    assert id_cfg.arm == "id_requested"
+    assert id_cfg.capture_requested is True
+    assert id_cfg.id_integral_gain == 0.006
+    assert id_cfg.id_derivative_gain == 0.006
+
+    with pytest.raises(BenchError, match="both gains"):
+        config_from_env(_env(MOE_BENCH_ARM="id_requested"))
+    with pytest.raises(BenchError, match="positive"):
+        config_from_env(
+            _env(
+                MOE_BENCH_ARM="id_requested",
+                MOE_BENCH_ID_INTEGRAL_GAIN="0",
+                MOE_BENCH_ID_DERIVATIVE_GAIN="0",
+            )
+        )
+    with pytest.raises(BenchError, match="cannot be labeled local"):
+        config_from_env(
+            _env(
+                MOE_BENCH_ARM="id_requested",
+                MOE_BENCH_SCOPE="local",
+                MOE_BENCH_ID_INTEGRAL_GAIN="0.01",
+                MOE_BENCH_ID_DERIVATIVE_GAIN="0.0",
+            )
+        )
