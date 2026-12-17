@@ -9,7 +9,7 @@ rebuilds cleanly on rerun.
 The committed corpus is pinned here: 48 documents, splits 37/6/5,
 3353 tokens, exports 2545/435/373. If the pages are deliberately
 changed (and re-pinned), update these counts together with
-docs/smoke-cpu-run.md.
+docs/guides/smoke-cpu-run.md.
 """
 
 from __future__ import annotations

@@ -11,7 +11,7 @@ This repository studies how capacity admission affects feedback control in spars
 
 ## Repository layout
 
-- [src/moe_bench/](docs/moe_bench_architecture.md) — the clean-room real-workload benchmark (data pipeline, Track A formal replay, Megatron export, Track B experiment harness). See [the architecture map](docs/moe_bench_architecture.md) for the module-by-module tour, the CLI surface, the gate mapping, and the training-box verification checklist. Console script: `moe-bench`.
+- [src/moe_bench/](docs/guides/moe_bench_architecture.md) — the clean-room real-workload benchmark (data pipeline, Track A formal replay, Megatron export, Track B experiment harness). See [the architecture map](docs/guides/moe_bench_architecture.md) for the module-by-module tour, the CLI surface, the gate mapping, and the training-box verification checklist. Console script: `moe-bench`.
 - [dev_src/](dev_src/) — the archived synthetic simulator (`moe_control`) and its configs; historical evidence only, never imported by the bench.
 - [docs/](docs/) — the central claim, formal definitions, implementation plans (real-workload protocol, comparison design, dataset protocol, baseline selection), and [research history](docs/research_history/README.md) (v1–v3 reports, literature reviews, feedback, superseded drafts).
 - `experiments/` — the archived exploratory Megatron launcher and the pre-data central-claim audit suite.
@@ -31,5 +31,5 @@ This repository studies how capacity admission affects feedback control in spars
 - [docs/implementation_plan/final_comparison_lineup.md](docs/implementation_plan/final_comparison_lineup.md): current nine-arm candidate comparison lineup and run-count rule.
 - [docs/implementation_plan/baseline_method_selection.md](docs/implementation_plan/baseline_method_selection.md): literature-reviewed controller and load-balancing comparison lineup.
 - [docs/implementation_plan/dataset_snapshot_and_subset_protocol.md](docs/implementation_plan/dataset_snapshot_and_subset_protocol.md): recommended FineWeb source, reproducible subset construction, and paired token-order rules.
-- [docs/moe_bench_architecture.md](docs/moe_bench_architecture.md): the clean-room implementation map (this repository's bench).
+- [docs/guides/moe_bench_architecture.md](docs/guides/moe_bench_architecture.md): the clean-room implementation map (this repository's bench).
 - [docs/research_history/README.md](docs/research_history/README.md): archived experiment versions, literature reviews, feedback, and superseded drafts.

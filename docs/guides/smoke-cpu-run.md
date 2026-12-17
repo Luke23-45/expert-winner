@@ -25,7 +25,7 @@ on existing stages.
 4. **Export** all non-empty splits to `<data-root>/exports/` and
    verify each export, then print the bench plan / preflight /
    training commands (it does not run them; those live in
-   `docs/smoke-bench-howto.md`).
+   `docs/guides/smoke-bench-howto.md`).
 
 ## Expected output (pinned corpus)
 
@@ -85,4 +85,4 @@ fineweb).
 | Seed | `moe-bench data seed-smoke --data-root ./data` (or the one-command `smoke-run`, which seeds internally) | `resolve-source` / `acquire` / `acquire-tokenizer`, then the individual stage leaves |
 
 Bench plan and training selection for both datasets is documented
-in `docs/smoke-bench-howto.md`.
+in `docs/guides/smoke-bench-howto.md`.

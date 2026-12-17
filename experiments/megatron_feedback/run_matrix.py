@@ -357,7 +357,7 @@ def run_command(cell: dict, args: argparse.Namespace, out: Path) -> list[str]:
     return command
 
 
-# Conventional smoke layout (see docs/smoke-bench-howto.md): exports written
+# Conventional smoke layout (see docs/guides/smoke-bench-howto.md): exports written
 # by `moe-bench export megatron` with the section 6.1 prefix names, and
 # the smoke tokenizer directory built by `moe-bench data seed-smoke`.
 # The split fractions match smoke.yaml (80/10/10); Megatron requires
@@ -428,7 +428,7 @@ def resolve_dataset_megatron_args(
         raise SystemExit(
             "Smoke dataset files missing under "
             f"{data_root}: {', '.join(str(p) for p in missing)}. "
-            "Build the smoke exports first (docs/smoke-bench-howto.md)."
+            "Build the smoke exports first (docs/guides/smoke-bench-howto.md)."
         )
     explicit = set(megatron_arg)
     # An explicit --data-path is the blended source: adding split

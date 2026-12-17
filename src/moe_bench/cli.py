@@ -756,7 +756,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         # implies smoke (like seed-smoke) and always rebuilds from
         # scratch: the dataset is tiny, so rebuilding is cheaper than
         # reasoning about stale stages. Bench plan / preflight /
-        # training are separate steps (see docs/smoke-bench-howto.md)
+        # training are separate steps (see docs/guides/smoke-bench-howto.md)
         # and are printed, not run, here.
         from pathlib import Path
 
@@ -816,7 +816,7 @@ def _dispatch(args: argparse.Namespace) -> int:
                 f"  exported {split}: {report['sequence_count']} sequences, "
                 f"{report['token_total']} tokens"
             )
-        print("next: bench plan + preflight + training (docs/smoke-bench-howto.md):")
+        print("next: bench plan + preflight + training (docs/guides/smoke-bench-howto.md):")
         print(
             "  moe-bench bench plan --dataset smoke --data-root "
             f"{data_root} --out plan-smoke.json --seeds {args.seed} "

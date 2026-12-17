@@ -1,9 +1,9 @@
 # moe-bench architecture
 
 `moe_bench` is the clean-room implementation of the real-workload benchmark
-defined in [the real-workload protocol](implementation_plan/real_workload_benchmark_protocol.md)
-(section 13), the [dataset protocol](implementation_plan/dataset_snapshot_and_subset_protocol.md),
-and the [comparison design](implementation_plan/experiment_comparison_design.md).
+defined in [the real-workload protocol](../implementation_plan/real_workload_benchmark_protocol.md)
+(section 13), the [dataset protocol](../implementation_plan/dataset_snapshot_and_subset_protocol.md),
+and the [comparison design](../implementation_plan/experiment_comparison_design.md).
 The historical synthetic simulator is archived under `dev_src/` and is never
 imported from here. Everything in this tree is fail-closed: a violated
 protocol invariant stops the build/run instead of producing an artifact.

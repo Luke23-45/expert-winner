@@ -552,7 +552,7 @@ Phase 3 as built (2026-11-04): `bench plan --dataset` sha binding
 had already landed in Phase 1; bench launch already passed the
 tokenizer correctly (verified, no change). The code change is
 `run_matrix --dataset` filling + fingerprint + refusals (see
-`docs/smoke-bench-howto.md`). The gate additionally found and
+`docs/guides/smoke-bench-howto.md`). The gate additionally found and
 fixed a real pre-existing product bug: `LaunchConfig.validate`
 required a file AT the bare export prefix, which the exporter
 never writes, so bench launch could never use a real export
@@ -562,7 +562,7 @@ layout.
 
 **Phase 4 — Migration (retire the prototype).**
 Delete the prototype harness and its separate smoke root,
-rewrite `docs/smoke-cpu-run.md` to the new UX, rewrite
+rewrite `docs/guides/smoke-cpu-run.md` to the new UX, rewrite
 `tests/test_smoke_cpu_pipeline.py` to the new module imports,
 update `MEMORY.md`. Gate: no references to the old scripts
 anywhere; suite green; the one-command smoke run is documented
@@ -576,8 +576,8 @@ the production loader, orders, packs, verifies, and exports, then
 prints the bench plan / preflight / training commands instead of
 running them. The old test file now tests that runner (fixture
 corpus + committed corpus, rebuild idempotency, fineweb refusal).
-`docs/smoke-cpu-run.md` is rewritten to this UX; bench and
-training steps live in `docs/smoke-bench-howto.md`, which
+`docs/guides/smoke-cpu-run.md` is rewritten to this UX; bench and
+training steps live in `docs/guides/smoke-bench-howto.md`, which
 `smoke-run` points to.
 
 **Phase 5 — Optional GPU smoke training (costed, separate approval).**
@@ -603,7 +603,7 @@ Modified: `src/moe_bench/cli.py` (`--dataset`, `seed-smoke`,
 `src/moe_bench/settings.py` ONLY if the registry needs a helper
 (prefer a standalone helper to keep settings untouched),
 `experiments/megatron_feedback/run_matrix.py` (`--dataset`,
-paper refusal), `docs/smoke-cpu-run.md` (Phase 4 rewrite),
+paper refusal), `docs/guides/smoke-cpu-run.md` (Phase 4 rewrite),
 `tests/test_smoke_cpu_pipeline.py` (Phase 4 rewrite),
 `.gitignore` ONLY if a new ignored path appears (none expected:
 builds live under already-ignored `/data/`).
