@@ -194,10 +194,11 @@ def test_extra_args_wholesale_overrides_denied(builder_env, flag):  # noqa: F811
 
 
 @pytest.mark.parametrize("flag", ["--lr", "--lr=0.001"])
-def test_extra_args_exact_lr_allowed(builder_env, flag):  # noqa: F811
-    # --lr is a complete pinned flag, not merely an abbreviation of
-    # the denied --lr-decay-iters.
-    _launch_config(builder_env, extra_args=(flag,)).validate()
+def test_extra_args_exact_lr_denied_since_lr_freeze(builder_env, flag):  # noqa: F811
+    # Since the 24 Dec 2026 LR freeze the builder owns --lr (peak
+    # 3e-4, warmup 10, cosine decay 100); operator override refused.
+    with pytest.raises(BenchError, match="denied|owned"):
+        _launch_config(builder_env, extra_args=(flag,)).validate()
 
 
 @pytest.mark.parametrize("flag", ["--l", "--lr-decay", "--lr-decay-iters=10"])

@@ -132,15 +132,17 @@ def test_validate_rejects_non_flag_extra_arg(env_paths):
 
 # --- extra_args passthrough / script override ------------------------------
 
-def test_extra_flag_passes_through_verbatim(env_paths, tmp_path):
-    # extra_args are flag strings only (values without a leading dash are
-    # rejected by validate); a benign flag must appear verbatim in argv.
+def test_extra_flag_refused_and_log_throughput_builder_emitted(env_paths, tmp_path):
+    # Completeness freeze: --log-throughput is builder-emitted (once);
+    # as an extra it is refused like every owned flag.
     plan = _complete_plan(tmp_path)
-    command = build_run_command(
-        plan, _cell_by_arm(plan, "M3", "stress_075"),
-        _config(env_paths, extra_args=("--log-throughput",)),
-    )
-    assert "--log-throughput" in command["argv"]
+    cell = _cell_by_arm(plan, "M3", "stress_075")
+    command = build_run_command(plan, cell, _config(env_paths))
+    assert command["argv"].count("--log-throughput") == 1
+    with pytest.raises(BenchError, match="owned|denied"):
+        build_run_command(
+            plan, cell, _config(env_paths, extra_args=("--log-throughput",))
+        )
 
 
 def test_megatron_script_override_is_used(env_paths, tmp_path):

@@ -18,6 +18,7 @@ from moe_bench.bench.launch_builder import (
     FLAG_SEED,
     FLAG_SEQ_LENGTH,
     FLAG_TOKENIZER_MODEL,
+    FLAG_TRAIN_ITERS,
     FLAG_TRAIN_SAMPLES,
     LaunchConfig,
     bind_run_environment,
@@ -146,7 +147,10 @@ def test_primary_stress_command_is_fully_frozen(env_paths, tmp_path):
     assert FLAG_ENABLE_EXPERT_BIAS in argv
     assert joined[FLAG_SEED] in {"17", "23", "42", "101", "202"}
     assert joined[FLAG_BIAS_UPDATE_RATE] == "0.001"
-    assert joined[FLAG_TRAIN_SAMPLES] == "2"  # 4096 // 2048
+    assert joined[FLAG_TRAIN_ITERS] == "100"
+    # Sample-based training conflicts with iteration LR flags in
+    # pinned Megatron; never emitted.
+    assert FLAG_TRAIN_SAMPLES not in argv
     assert joined[FLAG_TOKENIZER_MODEL] == str(env_paths["tokenizer_dir"])
     assert command["signal"] == "requested"
 

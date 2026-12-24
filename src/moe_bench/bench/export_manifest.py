@@ -7,6 +7,14 @@ repo paths an operator/uploader would use, so the manifest can be
 reviewed and hash-verified out of Colab before the runtime resets.
 A completed unit is immutable: writing a manifest where one exists,
 or verifying against changed/missing/extra files, fails closed.
+
+Session policy (Krishna, 24 Dec 2026): dataset and results live on
+the private HF Hub and are downloaded fresh at the start of every
+Colab session -- the download is fast, so no session depends on
+Drive persistence or on files surviving a runtime reset. Each
+finished unit uploads to the private repo immediately; the next
+session re-downloads dataset + prior units and verifies hashes
+against their manifests before launching anything.
 """
 
 from __future__ import annotations
@@ -233,5 +241,9 @@ def plan_hf_upload(manifest: Mapping[str, Any]) -> dict:
         "private": True,
         "unit_id": unit_id,
         "never_overwrite": True,
+        # Krishna 24 Dec 2026: re-download dataset + results fresh
+        # from the private HF repo every Colab session (fast); never
+        # rely on Drive/runtime persistence across sessions.
+        "download_fresh_each_session": True,
         "uploads": uploads,
     }

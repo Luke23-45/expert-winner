@@ -527,6 +527,8 @@ def test_skipped_optimizer_step_preserves_telemetry_and_raises(monkeypatch, tmp_
     fake.finalize_mod._update_router_expert_bias([router], cfg)
     fake.finalize_mod.reset_model_temporary_tensors(cfg, [router])
     fake.opt_mod.ChainedOptimizer(succeed=True).step()
+    bias_after_step1 = router.expert_bias.detach().clone()
+    prev_error_after_step1 = router._moe_bench_id_previous_error.detach().clone()
 
     # Step 2 skips (e.g. fp16 overflow): must preserve skip row in telemetry and fail closed.
     router.routing(logits)
@@ -541,6 +543,12 @@ def test_skipped_optimizer_step_preserves_telemetry_and_raises(monkeypatch, tmp_
     assert rows[0]["controller_metrics"]["optimizer_update_applied"] is True
     assert rows[1]["step"] == 2
     assert rows[1]["controller_metrics"]["optimizer_update_applied"] is False
+    # D0 rollback: controller state mutated in the finalizer is
+    # restored to its pre-step-2 snapshot on the skipped step.
+    assert torch.equal(router.expert_bias.detach(), bias_after_step1)
+    assert torch.equal(
+        router._moe_bench_id_previous_error.detach(), prev_error_after_step1
+    )
 
 
 def test_matched_m2_and_m3_arms_signal_contract(monkeypatch, tmp_path):

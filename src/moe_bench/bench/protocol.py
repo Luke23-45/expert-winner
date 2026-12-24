@@ -100,9 +100,54 @@ EVAL_INTERVAL = 50
 EVAL_ITERS = 10
 EVAL_DATA_POLICY = "validation_only_test_untouched"
 
+# LR schedule freeze (24 Dec 2026, Krishna): 100-step runs get 10 warmup
+# steps then cosine decay over the full 100 steps. A warmup sized for a
+# long run would leave LR near zero for the whole run (the pilot sat at
+# LR 0 at step 10). Peak/min LR and cosine are the older pinned launcher's
+# design (experiments/megatron_feedback/run_matrix.py: --lr 3e-4,
+# --min-lr 3e-5, --lr-decay-style cosine, warmup steps//10 = 10 and
+# decay-iters = steps = 100 at 100 steps); the newer builder emitted
+# none of them and left --lr operator-supplied, so all five are now
+# equality-frozen here and builder-owned.
+LEARNING_RATE = 3e-4
+MIN_LEARNING_RATE = 3e-5
+LR_WARMUP_ITERS = 10
+LR_DECAY_ITERS = 100
+LR_DECAY_STYLE = "cosine"
+
 # Step 5 analysis freeze: the single confirmatory test is directional
 # (H1: mean d_s > 0) at alpha 0.05, unadjusted; every other comparison
 # is Holm-adjusted or explicitly exploratory.
+# Builder-completeness freeze (24 Dec 2026, Krishna): the newer launch
+# builder emitted none of the model/optimizer/batch geometry below, so
+# Megatron defaults would have applied silently. Values are the older
+# pinned launcher paper profile (experiments/megatron_feedback/
+# run_matrix.py), except micro-batch: paper profile said 2, the
+# GPU-validated winner (15 Dec 2026) is micro-batch 1 (mb2 OOMs on
+# fp32 logits) with SDPA + no recompute, so mb1 wins. Global batch
+# stays 64 (gb16 is a Wave 0 decision, not made here). Train iters
+# 100 x gb64 x seq 2048 = 13,107,200 tokens/run.
+NUM_ATTENTION_HEADS = 12
+MAX_POSITION_EMBEDDINGS = 2048
+FFN_HIDDEN_SIZE = 3072
+MOE_FFN_HIDDEN_SIZE = 3072
+MICRO_BATCH_SIZE = 1
+GLOBAL_BATCH_SIZE = 64
+TRAIN_ITERS = 100
+TRANSFORMER_IMPL = "local"
+WEIGHT_DECAY = 0.1
+CLIP_GRAD = 1.0
+HIDDEN_DROPOUT = 0.1
+ATTENTION_DROPOUT = 0.1
+ADAM_BETA1 = 0.9
+ADAM_BETA2 = 0.999
+ADAM_EPS = 1e-8
+INIT_METHOD_STD = 0.02
+POSITION_EMBEDDING_TYPE = "learned_absolute"
+MOE_TOKEN_DISPATCHER_TYPE = "allgather"
+MOE_TOKEN_DROP_POLICY = "probs"
+LOG_INTERVAL = 10
+
 PRIMARY_ALPHA = 0.05
 PRIMARY_HYPOTHESIS = "mean_d_greater_than_zero"
 
@@ -490,9 +535,34 @@ class ExperimentProtocol:
     eval_interval: int = EVAL_INTERVAL  # Step 4, equality-frozen
     eval_iters: int = EVAL_ITERS  # Step 4, equality-frozen
     eval_data_policy: str = EVAL_DATA_POLICY  # Step 4, equality-frozen
+    learning_rate: float = LEARNING_RATE  # LR freeze, equality-frozen
+    min_learning_rate: float = MIN_LEARNING_RATE  # LR freeze
+    lr_warmup_iters: int = LR_WARMUP_ITERS  # LR freeze, equality-frozen
+    lr_decay_iters: int = LR_DECAY_ITERS  # LR freeze, equality-frozen
+    lr_decay_style: str = LR_DECAY_STYLE  # LR freeze, equality-frozen
     primary_alpha: float = PRIMARY_ALPHA  # Step 5, equality-frozen
     primary_hypothesis: str = PRIMARY_HYPOTHESIS  # Step 5, equality-frozen
     stopping_rule: str = ANTI_PEEKING_STATEMENT  # Step 6, equality-frozen
+    num_attention_heads: int = NUM_ATTENTION_HEADS
+    max_position_embeddings: int = MAX_POSITION_EMBEDDINGS
+    ffn_hidden_size: int = FFN_HIDDEN_SIZE
+    moe_ffn_hidden_size: int = MOE_FFN_HIDDEN_SIZE
+    micro_batch_size: int = MICRO_BATCH_SIZE
+    global_batch_size: int = GLOBAL_BATCH_SIZE
+    train_iters: int = TRAIN_ITERS
+    transformer_impl: str = TRANSFORMER_IMPL
+    weight_decay: float = WEIGHT_DECAY
+    clip_grad: float = CLIP_GRAD
+    hidden_dropout: float = HIDDEN_DROPOUT
+    attention_dropout: float = ATTENTION_DROPOUT
+    adam_beta1: float = ADAM_BETA1
+    adam_beta2: float = ADAM_BETA2
+    adam_eps: float = ADAM_EPS
+    init_method_std: float = INIT_METHOD_STD
+    position_embedding_type: str = POSITION_EMBEDDING_TYPE
+    moe_token_dispatcher_type: str = MOE_TOKEN_DISPATCHER_TYPE
+    moe_token_drop_policy: str = MOE_TOKEN_DROP_POLICY
+    log_interval: int = LOG_INTERVAL
     bootstrap_replicates: int = 10000
     bootstrap_seed: int = 0
 
@@ -830,20 +900,45 @@ class ExperimentProtocol:
                 f"evaluation_window is frozen at {EVALUATION_WINDOW} "
                 f"(Step 1); got {self.evaluation_window!r}."
             )
-        # Steps 4-6 freezes, strict types (50.0/True must not pass as 50).
+        # Steps 4-6 + LR freezes, strict types (50.0/True must not pass).
         for field_name, expected in (
             ("eval_interval", EVAL_INTERVAL),
             ("eval_iters", EVAL_ITERS),
             ("eval_data_policy", EVAL_DATA_POLICY),
+            ("learning_rate", LEARNING_RATE),
+            ("min_learning_rate", MIN_LEARNING_RATE),
+            ("lr_warmup_iters", LR_WARMUP_ITERS),
+            ("lr_decay_iters", LR_DECAY_ITERS),
+            ("lr_decay_style", LR_DECAY_STYLE),
             ("primary_alpha", PRIMARY_ALPHA),
             ("primary_hypothesis", PRIMARY_HYPOTHESIS),
             ("stopping_rule", ANTI_PEEKING_STATEMENT),
+            ("num_attention_heads", NUM_ATTENTION_HEADS),
+            ("max_position_embeddings", MAX_POSITION_EMBEDDINGS),
+            ("ffn_hidden_size", FFN_HIDDEN_SIZE),
+            ("moe_ffn_hidden_size", MOE_FFN_HIDDEN_SIZE),
+            ("micro_batch_size", MICRO_BATCH_SIZE),
+            ("global_batch_size", GLOBAL_BATCH_SIZE),
+            ("train_iters", TRAIN_ITERS),
+            ("transformer_impl", TRANSFORMER_IMPL),
+            ("weight_decay", WEIGHT_DECAY),
+            ("clip_grad", CLIP_GRAD),
+            ("hidden_dropout", HIDDEN_DROPOUT),
+            ("attention_dropout", ATTENTION_DROPOUT),
+            ("adam_beta1", ADAM_BETA1),
+            ("adam_beta2", ADAM_BETA2),
+            ("adam_eps", ADAM_EPS),
+            ("init_method_std", INIT_METHOD_STD),
+            ("position_embedding_type", POSITION_EMBEDDING_TYPE),
+            ("moe_token_dispatcher_type", MOE_TOKEN_DISPATCHER_TYPE),
+            ("moe_token_drop_policy", MOE_TOKEN_DROP_POLICY),
+            ("log_interval", LOG_INTERVAL),
         ):
             actual = getattr(self, field_name)
             if _frozen_value_mismatch(actual, expected):
                 raise BenchError(
                     f"{field_name} is frozen at {expected!r} "
-                    f"(Steps 4-6); got {actual!r}."
+                    f"(Steps 4-6 / LR freeze); got {actual!r}."
                 )
 
     @property
@@ -938,9 +1033,26 @@ def _protocol_from_dict(obj: Mapping[str, Any]) -> ExperimentProtocol:
         "eval_interval",
         "eval_iters",
         "eval_data_policy",
+        # LR-freeze fields: pre-freeze plans migrate to the frozen
+        # schedule (same raw-hash guard as the Step 4-6 fields).
+        "learning_rate",
+        "min_learning_rate",
+        "lr_warmup_iters",
+        "lr_decay_iters",
+        "lr_decay_style",
         "primary_alpha",
         "primary_hypothesis",
         "stopping_rule",
+        # Builder-completeness fields: pre-freeze plans migrate to the
+        # frozen winner/paper config (same raw-hash guard).
+        "num_attention_heads", "max_position_embeddings",
+        "ffn_hidden_size", "moe_ffn_hidden_size", "micro_batch_size",
+        "global_batch_size", "train_iters", "transformer_impl",
+        "weight_decay", "clip_grad", "hidden_dropout",
+        "attention_dropout", "adam_beta1", "adam_beta2", "adam_eps",
+        "init_method_std", "position_embedding_type",
+        "moe_token_dispatcher_type", "moe_token_drop_policy",
+        "log_interval",
     }
     missing = expected - set(obj) - legacy_optional
     if unknown or missing:

@@ -39,7 +39,6 @@ Gate-1 audit or the first smoke run against the pinned checkout disagrees.
 from __future__ import annotations
 
 import logging
-import math
 import re
 import sys
 from collections.abc import Mapping, Sequence
@@ -48,17 +47,42 @@ from pathlib import Path
 
 from moe_bench.bench.launcher import prepare_run_dir
 from moe_bench.bench.protocol import (
+    ADAM_BETA1,
+    ADAM_BETA2,
+    ADAM_EPS,
+    ATTENTION_DROPOUT,
     AUX_LOSS_COEFF,
     AUX_LOSS_SCOPE,
+    CLIP_GRAD,
     DEV_SEED,
     EVAL_INTERVAL,
     EVAL_ITERS,
+    FFN_HIDDEN_SIZE,
+    GLOBAL_BATCH_SIZE,
+    HIDDEN_DROPOUT,
     ID_DERIVATIVE_GAIN,
     ID_INTEGRAL_GAIN,
+    INIT_METHOD_STD,
+    LEARNING_RATE,
+    LOG_INTERVAL,
+    LR_DECAY_ITERS,
+    LR_DECAY_STYLE,
+    LR_WARMUP_ITERS,
+    MAX_POSITION_EMBEDDINGS,
+    MICRO_BATCH_SIZE,
+    MIN_LEARNING_RATE,
+    MOE_FFN_HIDDEN_SIZE,
+    MOE_TOKEN_DISPATCHER_TYPE,
+    MOE_TOKEN_DROP_POLICY,
+    NUM_ATTENTION_HEADS,
+    POSITION_EMBEDDING_TYPE,
     PLAN_KIND_CONFIRMATORY,
     PLAN_KIND_DEV,
     QB_HISTOGRAM_BINS,
     SCORE_SPACE,
+    TRAIN_ITERS,
+    TRANSFORMER_IMPL,
+    WEIGHT_DECAY,
     ExperimentProtocol,
     RunCell,
     load_plan,
@@ -109,6 +133,85 @@ FLAG_EVAL_ITERS = "--eval-iters"
 # frozen design passes explicit split paths only (Step 4).
 FLAG_SPLIT = "--split"
 FLAG_SEED = "--seed"
+# LR schedule (protocol-frozen, Krishna 24 Dec 2026): peak 3e-4,
+# min 3e-5, warmup 10, cosine decay over 100 steps. All builder-owned;
+# no operator override in any plan kind.
+FLAG_LR = "--lr"
+FLAG_MIN_LR = "--min-lr"
+FLAG_LR_WARMUP_ITERS = "--lr-warmup-iters"
+FLAG_LR_DECAY_ITERS = "--lr-decay-iters"
+FLAG_LR_DECAY_STYLE = "--lr-decay-style"
+# D0 precision freeze (2026-12-15, older pinned launcher): T4 fp16,
+# initial loss scale 65536 (Megatron default 2**32 overflowed the
+# first pilot iterations), no linear biases (pilot parameter count).
+FLAG_FP16 = "--fp16"
+FLAG_INITIAL_LOSS_SCALE = "--initial-loss-scale"
+INITIAL_LOSS_SCALE = 65536
+FLAG_DISABLE_BIAS_LINEAR = "--disable-bias-linear"
+# D6 document boundaries ON: packed rows hold ~3 documents; reset
+# position ids + attention mask at EOD and mask the EOD label, so
+# tokens never attend/train across documents. The dataloader must
+# create the mask: --no-create-attention-mask-in-dataloader is
+# refused by the allowlist (never emitted, not allowlisted).
+FLAG_RESET_POSITION_IDS = "--reset-position-ids"
+FLAG_RESET_ATTENTION_MASK = "--reset-attention-mask"
+FLAG_EOD_MASK_LOSS = "--eod-mask-loss"
+FLAG_NO_CREATE_ATTENTION_MASK = "--no-create-attention-mask-in-dataloader"
+# D7 fp32 paths: grad accumulation (fp16 does not auto-enable it,
+# only bf16 does), attention softmax, router gating dtype.
+FLAG_ACCUMULATE_GRADS_FP32 = "--accumulate-allreduce-grads-in-fp32"
+FLAG_ATTENTION_SOFTMAX_FP32 = "--attention-softmax-in-fp32"
+FLAG_MOE_ROUTER_DTYPE = "--moe-router-dtype"
+# D4 per-token loss is deliberately NOT emitted and NOT allowlisted:
+# whether packed rows vary in real-token count is a Wave 0 dev-seed
+# check (24 Dec 2026); freezing it either way now would pre-decide
+# that check. It stays owned-and-never-emitted until Wave 0 decides.
+FLAG_CALCULATE_PER_TOKEN_LOSS = "--calculate-per-token-loss"
+
+# Builder-completeness freeze (24 Dec 2026): full winner/paper config,
+# spellings verified against pinned Megatron 62c063f (arguments.py /
+# dataclass-factory surface) and the older pinned launcher. Winner
+# conflicts: micro-batch 1 (paper profile 2 OOMs), SDPA via MOE_SDPA=1
+# env (below), no recompute = recompute flags owned-and-never-emitted.
+FLAG_NUM_ATTENTION_HEADS = "--num-attention-heads"
+FLAG_MAX_POSITION_EMBEDDINGS = "--max-position-embeddings"
+FLAG_FFN_HIDDEN_SIZE = "--ffn-hidden-size"
+FLAG_MOE_FFN_HIDDEN_SIZE = "--moe-ffn-hidden-size"
+FLAG_MICRO_BATCH_SIZE = "--micro-batch-size"
+FLAG_GLOBAL_BATCH_SIZE = "--global-batch-size"
+FLAG_TRAIN_ITERS = "--train-iters"
+FLAG_TRANSFORMER_IMPL = "--transformer-impl"
+FLAG_WEIGHT_DECAY = "--weight-decay"
+FLAG_CLIP_GRAD = "--clip-grad"
+FLAG_HIDDEN_DROPOUT = "--hidden-dropout"
+FLAG_ATTENTION_DROPOUT = "--attention-dropout"
+FLAG_ADAM_BETA1 = "--adam-beta1"
+FLAG_ADAM_BETA2 = "--adam-beta2"
+FLAG_ADAM_EPS = "--adam-eps"
+FLAG_INIT_METHOD_STD = "--init-method-std"
+FLAG_POSITION_EMBEDDING_TYPE = "--position-embedding-type"
+FLAG_MOE_TOKEN_DISPATCHER_TYPE = "--moe-token-dispatcher-type"
+FLAG_MOE_TOKEN_DROP_POLICY = "--moe-token-drop-policy"
+FLAG_LOG_INTERVAL = "--log-interval"
+FLAG_LOG_THROUGHPUT = "--log-throughput"
+FLAG_DETERMINISTIC_MODE = "--deterministic-mode"
+# Fusion-off (older launcher defaults audit: legacy store_false flags
+# leave these ON by default; first two need Apex/CUDA extensions).
+FLAG_NO_GRADIENT_ACCUMULATION_FUSION = "--no-gradient-accumulation-fusion"
+FLAG_NO_MASKED_SOFTMAX_FUSION = "--no-masked-softmax-fusion"
+FLAG_NO_PERSIST_LAYER_NORM = "--no-persist-layer-norm"
+FLAG_NO_BIAS_DROPOUT_FUSION = "--no-bias-dropout-fusion"
+FLAG_NO_BIAS_GELU_FUSION = "--no-bias-gelu-fusion"
+# Owned-and-never-emitted: sample-based training/LR (pinned Megatron
+# asserts these conflict with --train-iters + iteration LR flags; the
+# builder previously emitted --train-samples with --lr-decay-iters,
+# which would assert at startup) and recompute (winner: none).
+FLAG_LR_DECAY_SAMPLES = "--lr-decay-samples"
+FLAG_LR_WARMUP_SAMPLES = "--lr-warmup-samples"
+FLAG_LR_WARMUP_FRACTION = "--lr-warmup-fraction"
+FLAG_RECOMPUTE_GRANULARITY = "--recompute-granularity"
+FLAG_RECOMPUTE_METHOD = "--recompute-method"
+FLAG_RECOMPUTE_NUM_LAYERS = "--recompute-num-layers"
 
 OWNED_FLAGS: frozenset[str] = frozenset(
     {
@@ -139,34 +242,65 @@ OWNED_FLAGS: frozenset[str] = frozenset(
         FLAG_EVAL_INTERVAL,
         FLAG_EVAL_ITERS,
         FLAG_SPLIT,
+        FLAG_LR,
+        FLAG_MIN_LR,
+        FLAG_LR_WARMUP_ITERS,
+        FLAG_LR_DECAY_ITERS,
+        FLAG_LR_DECAY_STYLE,
+        FLAG_FP16,
+        FLAG_INITIAL_LOSS_SCALE,
+        FLAG_DISABLE_BIAS_LINEAR,
+        FLAG_RESET_POSITION_IDS,
+        FLAG_RESET_ATTENTION_MASK,
+        FLAG_EOD_MASK_LOSS,
+        FLAG_NO_CREATE_ATTENTION_MASK,
+        FLAG_ACCUMULATE_GRADS_FP32,
+        FLAG_ATTENTION_SOFTMAX_FP32,
+        FLAG_MOE_ROUTER_DTYPE,
+        FLAG_CALCULATE_PER_TOKEN_LOSS,
+        FLAG_NUM_ATTENTION_HEADS,
+        FLAG_MAX_POSITION_EMBEDDINGS,
+        FLAG_FFN_HIDDEN_SIZE,
+        FLAG_MOE_FFN_HIDDEN_SIZE,
+        FLAG_MICRO_BATCH_SIZE,
+        FLAG_GLOBAL_BATCH_SIZE,
+        FLAG_TRAIN_ITERS,
+        FLAG_TRANSFORMER_IMPL,
+        FLAG_WEIGHT_DECAY,
+        FLAG_CLIP_GRAD,
+        FLAG_HIDDEN_DROPOUT,
+        FLAG_ATTENTION_DROPOUT,
+        FLAG_ADAM_BETA1,
+        FLAG_ADAM_BETA2,
+        FLAG_ADAM_EPS,
+        FLAG_INIT_METHOD_STD,
+        FLAG_POSITION_EMBEDDING_TYPE,
+        FLAG_MOE_TOKEN_DISPATCHER_TYPE,
+        FLAG_MOE_TOKEN_DROP_POLICY,
+        FLAG_LOG_INTERVAL,
+        FLAG_LOG_THROUGHPUT,
+        FLAG_DETERMINISTIC_MODE,
+        FLAG_NO_GRADIENT_ACCUMULATION_FUSION,
+        FLAG_NO_MASKED_SOFTMAX_FUSION,
+        FLAG_NO_PERSIST_LAYER_NORM,
+        FLAG_NO_BIAS_DROPOUT_FUSION,
+        FLAG_NO_BIAS_GELU_FUSION,
+        FLAG_LR_DECAY_SAMPLES,
+        FLAG_LR_WARMUP_SAMPLES,
+        FLAG_LR_WARMUP_FRACTION,
+        FLAG_RECOMPUTE_GRANULARITY,
+        FLAG_RECOMPUTE_METHOD,
+        FLAG_RECOMPUTE_NUM_LAYERS,
     }
 )
 
 # ---------------------------------------------------------------------------
 # Extra-arg ALLOWLIST (strict; replaces the former denylist).
 #
-# Audit of existing tests/usages for legit extras (2026-12-24): the only
-# extras ever passed through LaunchConfig.extra_args / --extra-arg are
-# --lr (tests/bench/test_final_rereview_fixes.py) and --log-throughput
-# (tests/bench/test_launch_builder_extra.py); batch sizes were documented
-# in this module as operator-supplied via extras. Those four, and only
-# those four, are allowlisted, each with its justification:
-#
-# * --lr: learning rate. Not a protocol field and the builder emits no
-#   value, so without an operator value Megatron's default would apply
-#   silently. Exact spelling only (--l / --lr-decay / --lr-decay-iters
-#   are different flags and are rejected); an "=value" must be a
-#   positive finite float.
-# * --micro-batch-size / --global-batch-size: batch geometry is not a
-#   protocol field and the builder emits neither; the operator must
-#   size batches to the hardware and to the frozen token budget / step
-#   window. Analysis binds paired cells to identical batch_tokens and
-#   capacity_rows, so a per-cell batch change cannot pass paired
-#   analysis silently. An "=value" must be a positive integer.
-# * --log-throughput: logging only; it changes no training, routing,
-#   data, or model semantics (also used by the pinned-revision launcher
-#   in experiments/megatron_feedback/run_matrix.py). Boolean flag: an
-#   "=value" is rejected.
+# History: --lr left at the LR freeze; batch sizes and
+# --log-throughput left at the builder-completeness freeze (both
+# 24 Dec 2026) when the builder began emitting them. The allowlist
+# is now EMPTY: no operator extra is justified.
 #
 # EVERYTHING else is rejected, whether or not it is named anywhere in
 # this module: owned flags (OWNED_FLAGS, kept only to give the precise
@@ -183,12 +317,11 @@ OWNED_FLAGS: frozenset[str] = frozenset(
 # never by widening extras back into a denylist.
 # ---------------------------------------------------------------------------
 
-ALLOWED_EXTRA_ARGS: dict[str, str] = {
-    "--lr": "positive finite float learning rate (operator-supplied)",
-    "--micro-batch-size": "positive integer micro batch size (operator-supplied)",
-    "--global-batch-size": "positive integer global batch size (operator-supplied)",
-    "--log-throughput": "boolean logging flag, no value (logging only)",
-}
+# Builder-completeness freeze (24 Dec 2026): batch sizes and
+# --log-throughput are now builder-emitted owned flags, so NO operator
+# extra remains justified. The allowlist is empty: every extra-arg is
+# refused. Adding one back needs a justification here and a test.
+ALLOWED_EXTRA_ARGS: dict[str, str] = {}
 
 # Expert-bias decision (Step 3, resolving the plan-vs-Step-1 conflict):
 # the plan said expert bias OFF for M0/M1; Step 1 turned it ON for
@@ -327,9 +460,8 @@ def _validate_extra_args(extra: Sequence[str]) -> None:
                 )
             raise BenchError(
                 f"{flag_name} is denied: extra megatron arguments are a "
-                "strict allowlist ("
-                + ", ".join(sorted(ALLOWED_EXTRA_ARGS))
-                + "); every other flag -- owned, abbreviated, unknown, "
+                "strict allowlist (empty: the builder emits the full "
+                "frozen config); every flag -- owned, abbreviated, unknown, "
                 "or a wholesale config/spec/model override -- is "
                 "refused (benchmark protocol section 13.3). Remove it "
                 "from --extra-arg."
@@ -338,31 +470,10 @@ def _validate_extra_args(extra: Sequence[str]) -> None:
             continue
         # "=value" forms are validated here so an allowlisted flag
         # cannot smuggle a nonsensical/poisoned value past the builder.
-        if flag_name == "--log-throughput":
-            raise BenchError(
-                "--log-throughput is denied with a value: it is a "
-                "boolean logging flag and takes no '=value'."
-            )
-        if flag_name == "--lr":
-            try:
-                parsed = float(value)
-            except ValueError:
-                parsed = math.nan
-            if not math.isfinite(parsed) or parsed <= 0:
-                raise BenchError(
-                    f"--lr value {value!r} is denied: --lr requires a "
-                    "positive finite float (e.g. --lr=0.001)."
-                )
-        else:  # --micro-batch-size / --global-batch-size
-            if (
-                re.fullmatch(r"[0-9]{1,18}", value) is None
-                or int(value) < 1
-            ):
-                raise BenchError(
-                    f"{flag_name} value {value!r} is denied: "
-                    f"{flag_name} requires a positive integer "
-                    f"(e.g. {flag_name}=1)."
-                )
+        raise BenchError(
+            f"{flag_name} value {value!r} is denied: no extra-arg "
+            "takes a value (the allowlist is empty)."
+        )
 
 
 def build_run_command(
@@ -513,18 +624,12 @@ def build_run_command(
         )
 
     token_budget = protocol.get("token_budget")
-    if token_budget is None:
-        if not config.allow_incomplete_plan:
-            raise BenchError("token budget is not frozen; cannot derive train samples.")
-        train_samples = 1  # dev smoke only
-    else:
-        sequence_length = int(protocol["model"]["sequence_length"])
-        train_samples = int(token_budget) // sequence_length
-        if train_samples < 1:
-            raise BenchError(
-                f"token budget {token_budget} is below one sequence "
-                f"({sequence_length}); the plan cannot be launched."
-            )
+    if token_budget is None and not config.allow_incomplete_plan:
+        raise BenchError("token budget is not frozen; cannot launch.")
+    # Iteration-based training (--train-iters 100): pinned Megatron
+    # asserts --train-samples conflicts with iteration LR flags, so
+    # the token budget is plan metadata (100 x gb64 x 2048 =
+    # 13,107,200), never emitted as --train-samples.
 
     arm_params = protocol.get("arm_params", {}).get(arm_id, {})
     if arm_params.get("score_space") != SCORE_SPACE:
@@ -533,8 +638,6 @@ def build_run_command(
             f"plan carries {arm_params.get('score_space')!r}."
         )
     if arm_id == "M1":
-        # Fail closed on a tampered/raw plan: M1 launches only with the
-        # frozen coeff and declared per-microbatch scope.
         if arm_params.get("aux_loss_coeff") != AUX_LOSS_COEFF or type(
             arm_params.get("aux_loss_coeff")
         ) is bool:
@@ -555,9 +658,6 @@ def build_run_command(
     model = protocol["model"]
     base_args: list[str] = [
         FLAG_NUM_EXPERTS, str(model["experts"]),
-        # Layers/hidden come from the plan geometry, never extras:
-        # a launch that silently used Megatron defaults would train a
-        # different model than the protocol froze.
         FLAG_NUM_LAYERS, str(model["moe_layers"]),
         FLAG_HIDDEN_SIZE, str(model["hidden_size"]),
         FLAG_ROUTER_TOPK, str(model["top_k"]),
@@ -568,17 +668,55 @@ def build_run_command(
         FLAG_TOKENIZER_TYPE, FLAG_TOKENIZER_HF,
         FLAG_TOKENIZER_MODEL, str(config.tokenizer_dir),
         FLAG_TRAIN_DATA_PATH, str(config.data_train_prefix),
-        # Step 4: fixed explicit validation path, frozen cadence
-        # (eval at steps 50 and 100, 10 iters each); no --split and
-        # no --test-data-path in a confirmatory command.
         FLAG_VALID_DATA_PATH, str(config.data_valid_prefix),
         FLAG_EVAL_INTERVAL, str(EVAL_INTERVAL),
         FLAG_EVAL_ITERS, str(EVAL_ITERS),
-        FLAG_TRAIN_SAMPLES, str(train_samples),
+        FLAG_TRAIN_ITERS, str(TRAIN_ITERS),
+        FLAG_NUM_ATTENTION_HEADS, str(NUM_ATTENTION_HEADS),
+        FLAG_MAX_POSITION_EMBEDDINGS, str(MAX_POSITION_EMBEDDINGS),
+        FLAG_FFN_HIDDEN_SIZE, str(FFN_HIDDEN_SIZE),
+        FLAG_MOE_FFN_HIDDEN_SIZE, str(MOE_FFN_HIDDEN_SIZE),
+        FLAG_MICRO_BATCH_SIZE, str(MICRO_BATCH_SIZE),
+        FLAG_GLOBAL_BATCH_SIZE, str(GLOBAL_BATCH_SIZE),
+        FLAG_TRANSFORMER_IMPL, TRANSFORMER_IMPL,
+        FLAG_WEIGHT_DECAY, str(WEIGHT_DECAY),
+        FLAG_CLIP_GRAD, str(CLIP_GRAD),
+        FLAG_HIDDEN_DROPOUT, str(HIDDEN_DROPOUT),
+        FLAG_ATTENTION_DROPOUT, str(ATTENTION_DROPOUT),
+        FLAG_ADAM_BETA1, str(ADAM_BETA1),
+        FLAG_ADAM_BETA2, str(ADAM_BETA2),
+        FLAG_ADAM_EPS, str(ADAM_EPS),
+        FLAG_INIT_METHOD_STD, str(INIT_METHOD_STD),
+        FLAG_POSITION_EMBEDDING_TYPE, POSITION_EMBEDDING_TYPE,
+        FLAG_MOE_TOKEN_DISPATCHER_TYPE, MOE_TOKEN_DISPATCHER_TYPE,
+        FLAG_MOE_TOKEN_DROP_POLICY, MOE_TOKEN_DROP_POLICY,
+        FLAG_LOG_INTERVAL, str(LOG_INTERVAL),
+        FLAG_LOG_THROUGHPUT,
+        FLAG_DETERMINISTIC_MODE,
+        FLAG_NO_GRADIENT_ACCUMULATION_FUSION,
+        FLAG_NO_MASKED_SOFTMAX_FUSION,
+        FLAG_NO_PERSIST_LAYER_NORM,
+        FLAG_NO_BIAS_DROPOUT_FUSION,
+        FLAG_NO_BIAS_GELU_FUSION,
         FLAG_SEED, str(cell.seed),
+        FLAG_LR, str(LEARNING_RATE),
+        FLAG_MIN_LR, str(MIN_LEARNING_RATE),
+        FLAG_LR_WARMUP_ITERS, str(LR_WARMUP_ITERS),
+        FLAG_LR_DECAY_ITERS, str(LR_DECAY_ITERS),
+        FLAG_LR_DECAY_STYLE, LR_DECAY_STYLE,
+        FLAG_FP16,
+        FLAG_INITIAL_LOSS_SCALE, str(INITIAL_LOSS_SCALE),
+        FLAG_DISABLE_BIAS_LINEAR,
+        FLAG_RESET_POSITION_IDS,
+        FLAG_RESET_ATTENTION_MASK,
+        FLAG_EOD_MASK_LOSS,
+        FLAG_ACCUMULATE_GRADS_FP32,
+        FLAG_ATTENTION_SOFTMAX_FP32,
+        FLAG_MOE_ROUTER_DTYPE, "fp32",
+        # D4 --calculate-per-token-loss deliberately absent: Wave 0
+        # dev-seed check decides; see FLAG_CALCULATE_PER_TOKEN_LOSS.
     ]
     if config.data_test_prefix is not None:
-        # Dev plans only (confirmatory rejected above).
         base_args += [FLAG_TEST_DATA_PATH, str(config.data_test_prefix)]
     if cell.capacity_factor is not None:
         base_args += [FLAG_CAPACITY_FACTOR, str(cell.capacity_factor)]
@@ -588,11 +726,6 @@ def build_run_command(
             raise BenchError(f"arm {arm_id} has no frozen bias_update_rate.")
         base_args += [FLAG_BIAS_UPDATE_RATE, str(rate)]
     else:
-        # Native bias update explicitly disabled (rate 0) for the
-        # measurement-only (M0/M1) and adapter-updated (M4/M6) arms:
-        # the pinned default is 1e-3, so omitting the flag would
-        # leave a live native rate in the actual config. The adapter
-        # checks this exact value per arm.
         base_args += [FLAG_BIAS_UPDATE_RATE, "0.0"]
     if arm_id in EXPERT_BIAS_ARMS:
         base_args.append(FLAG_ENABLE_EXPERT_BIAS)
@@ -619,6 +752,10 @@ def build_run_command(
         "MOE_BENCH_SEED": str(cell.seed),
         "MOE_BENCH_PLAN_KIND": plan_kind,
         "MEGATRON_ROOT": str(config.megatron_root),
+        # GPU winner (15 Dec 2026): SDPA attention patch env gate +
+        # frozen allocator, as in the older pinned launcher.
+        "MOE_SDPA": "1",
+        "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
     }
     if arm_id == "M1":
         env["MOE_BENCH_AUX_LOSS_COEFF"] = str(AUX_LOSS_COEFF)

@@ -346,10 +346,9 @@ def build_parser() -> argparse.ArgumentParser:
             action="append",
             default=[],
             help=(
-                "additional Megatron flags, strict allowlist only: "
-                "--lr, --micro-batch-size, --global-batch-size, "
-                "--log-throughput (use --flag=value); every other flag "
-                "is refused"
+                "additional Megatron flags: none allowed (strict "
+                "allowlist is empty; builder emits the full frozen "
+                "config); every flag is refused"
             ),
         )
         parser.add_argument(

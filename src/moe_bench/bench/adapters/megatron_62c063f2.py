@@ -548,8 +548,29 @@ def _build_record(
     )
 
 
-def _stage_record(module: Any, row: dict[str, Any]) -> None:
-    _PENDING_RECORDS.append({"module": module, "row": row})
+def _stage_record(
+    module: Any,
+    row: dict[str, Any],
+    bias_before: torch.Tensor,
+    id_previous_error_before: torch.Tensor | None,
+) -> None:
+    # Snapshot pre-update controller state for D0 skipped-step
+    # rollback: the bias (and M6 previous error) mutate in the
+    # finalizer, before the optimizer reports fp16 overflow, so a
+    # skipped step must restore both or the controller would have
+    # moved on a step where the weights did not.
+    _PENDING_RECORDS.append(
+        {
+            "module": module,
+            "row": row,
+            "bias_before": bias_before.detach().clone(),
+            "id_previous_error_before": (
+                None
+                if id_previous_error_before is None
+                else id_previous_error_before.detach().clone()
+            ),
+        }
+    )
 
 
 def _sync_update_successful(update_successful: bool) -> bool:
@@ -584,9 +605,23 @@ def _resolve_pending_records(
     optimizer iterations rather than silently dropping telemetry or resuming
     paired comparisons. Staged rows are therefore always written (preserving
     the skip record) before raising :class:`BenchError` on ``False``.
+    D0 rollback: on a skipped step the controller state mutated in the
+    finalizer (expert bias, M6 previous error) is restored to its
+    pre-update snapshot first, so bias never moves on a step where the
+    weights did not -- even though the run is then invalidated anyway.
     """
     pending = _PENDING_RECORDS[:]
     _PENDING_RECORDS.clear()
+    if update_successful is False:
+        for entry in pending:
+            module = entry["module"]
+            with torch.no_grad():
+                module.expert_bias.copy_(entry["bias_before"])
+                previous_error_before = entry["id_previous_error_before"]
+                if previous_error_before is not None:
+                    module._moe_bench_id_previous_error.copy_(
+                        previous_error_before
+                    )
     for entry in pending:
         module = entry["module"]
         row = dict(entry["row"])
@@ -1020,6 +1055,16 @@ def install() -> None:
         bias_before = torch.stack(
             [m.expert_bias.detach().clone() for m in modules]
         )
+        # Pre-update M6 state for D0 skipped-step rollback (None for
+        # arms without ID state).
+        id_previous_error_before = [
+            (
+                m._moe_bench_id_previous_error.detach().clone()
+                if hasattr(m, "_moe_bench_id_previous_error")
+                else None
+            )
+            for m in modules
+        ]
         group = tp_dp_cp_group
         if group is None:
             from megatron.core import parallel_state
@@ -1159,7 +1204,9 @@ def install() -> None:
                 list(capacity_rows_list[index]),
                 controller_metrics[index],
             )
-            _stage_record(module, row)
+            _stage_record(
+                module, row, bias_before[index], id_previous_error_before[index]
+            )
             # Consume the per-global-batch accumulators; the framework
             # owns local_tokens_per_expert's reset contract.
             module._mb_requested_counts = None

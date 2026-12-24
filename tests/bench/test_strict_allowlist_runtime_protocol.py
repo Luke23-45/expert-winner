@@ -35,41 +35,24 @@ from tests.bench.test_rereview_fixes import (
 
 
 def test_allowlist_is_exactly_the_audited_legit_extras():
-    # Audit: --lr and --log-throughput are the only extras used in
-    # tests/usages; batch sizes were documented operator-supplied.
-    assert set(ALLOWED_EXTRA_ARGS) == {
-        "--lr",
-        "--micro-batch-size",
-        "--global-batch-size",
-        "--log-throughput",
-    }
+    # Completeness freeze (24 Dec 2026): batch sizes and
+    # --log-throughput are builder-emitted owned flags; the
+    # allowlist is empty.
+    assert ALLOWED_EXTRA_ARGS == {}
 
 
 @pytest.mark.parametrize(
     "flag",
     [
-        "--lr",
-        "--lr=0.001",
-        "--lr=3e-4",
         "--micro-batch-size=1",
         "--global-batch-size=64",
         "--log-throughput",
     ],
 )
-def test_allowlisted_extras_pass(builder_env, flag):  # noqa: F811
-    _launch_config(builder_env, extra_args=(flag,)).validate()
-
-
-def test_allowlisted_extras_together_pass(builder_env):  # noqa: F811
-    _launch_config(
-        builder_env,
-        extra_args=(
-            "--lr=0.001",
-            "--micro-batch-size=1",
-            "--global-batch-size=64",
-            "--log-throughput",
-        ),
-    ).validate()
+def test_formerly_allowlisted_extras_now_refused(builder_env, flag):  # noqa: F811
+    # Owned by the builder since the completeness freeze.
+    with pytest.raises(BenchError, match="owned|denied"):
+        _launch_config(builder_env, extra_args=(flag,)).validate()
 
 
 @pytest.mark.parametrize(
@@ -110,6 +93,9 @@ def test_allowlisted_extras_together_pass(builder_env):  # noqa: F811
         "--lr-decay-style=cosine",
         "--min-lr=3e-5",
         "--lr-warmup-iters=10",
+        "--lr",
+        "--lr=0.001",
+        "--lr=3e-4",
         # Benign-looking but not allowlisted: precision, optimizer,
         # schedule, eval/save/logging knobs are builder/protocol
         # changes, not extras.
@@ -169,14 +155,14 @@ def test_allowlisted_extra_values_validated(builder_env, flag):  # noqa: F811
 
 
 def test_duplicate_and_malformed_extras_rejected(builder_env):  # noqa: F811
-    with pytest.raises(BenchError, match="duplicate"):
+    with pytest.raises(BenchError, match="owned|duplicate"):
         _launch_config(
-            builder_env, extra_args=("--lr=0.001", "--lr=0.002")
+            builder_env, extra_args=("--micro-batch-size=1", "--micro-batch-size=2")
         ).validate()
     with pytest.raises(BenchError, match="flag strings"):
         _launch_config(builder_env, extra_args=(123,)).validate()
     with pytest.raises(BenchError, match="tuple/list"):
-        _launch_config(builder_env, extra_args="--lr=0.001").validate()
+        _launch_config(builder_env, extra_args="--micro-batch-size=1").validate()
     with pytest.raises(BenchError, match="tuple/list"):
         _launch_config(builder_env, extra_args=None).validate()
 
