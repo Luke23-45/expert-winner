@@ -1,12 +1,11 @@
-"""Typed experiment protocol and deterministic plan generation.
+"""Load the JSON experiment definition and deterministically expand its plan.
 
-This is the single source of truth for the confirmatory candidate matrix
-(experiment comparison design, sections 3-4): nine scientific arms (M0-M8),
-four capacity conditions (no-drop negative control, 1.25 slack, 1.0
-nominal, 0.75 theorem-aligned stress), and the independent-seed set. The
-plan generator expands the matrix deterministically into run cells whose
-identities are content-addressed, writes a reviewable ``plan.json``, and
-refuses to produce a plan that violates the design invariants:
+``benchmark_protocol.json`` is the source of truth for the model, arm lineup,
+capacity conditions, defaults, and primary contrast. This module validates
+that manifest, enforces scientific invariants that must not be weakened by
+editing JSON, and expands it into content-addressed run cells.
+
+The plan generator refuses to produce a plan that violates the design rules:
 
 * the causal signal pair (M2 admitted, M3 requested) and the M0 control
   must be present;
@@ -55,7 +54,9 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import json
 import logging
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -68,12 +69,17 @@ from moe_bench.data.manifest import utc_now_iso
 
 logger = logging.getLogger(__name__)
 
-PROTOCOL_NAME = "moe-feedback-bench-v1"
+PROTOCOL_DEFINITION_PATH = Path(__file__).with_name("benchmark_protocol.json")
+PROTOCOL_DEFINITION_SCHEMA_VERSION = 1
 
+# Frozen design identity (Steps 1-7). benchmark_protocol.json mirrors
+# these values and is cross-validated against them at load; editing the
+# JSON cannot weaken the frozen specification.
+PROTOCOL_NAME = "moe-feedback-bench-v1"
 PRIMARY_ARM = "M3"  # requested-count signed bias (proposed treatment)
 MATCHED_ARM = "M2"  # admitted-count signed bias (matched causal control)
 CONTROL_ARM = "M0"  # no balancing
-PRIMARY_CAPACITY = 0.75  # theorem-aligned scarcity stress (section 4)
+PRIMARY_CAPACITY = 0.75  # theorem-aligned scarcity stress
 REQUIRED_ARMS = (CONTROL_ARM, MATCHED_ARM, PRIMARY_ARM)
 
 # Step 1 outcome hierarchy (frozen 24 Dec 2026): mechanism primary,
@@ -372,6 +378,297 @@ class ModelConfig:
     sequence_length: int = 2048
 
 
+def load_protocol_definition() -> dict:
+    """Read and strictly validate the versioned experiment source manifest."""
+    source_path = PROTOCOL_DEFINITION_PATH
+    try:
+        raw_bytes = source_path.read_bytes()
+        raw = json.loads(raw_bytes.decode("utf-8"))
+    except OSError as exc:
+        raise BenchError(f"cannot read protocol definition {source_path}: {exc}") from exc
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BenchError(f"protocol definition {source_path} is not valid UTF-8 JSON: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise BenchError(f"protocol definition {source_path} must be a JSON object.")
+
+    expected_top = {
+        "schema_version", "protocol_name", "description", "model", "design",
+        "arms", "capacity_conditions", "defaults",
+    }
+    if set(raw) != expected_top:
+        raise BenchError(
+            f"protocol definition keys differ: unknown={sorted(set(raw) - expected_top)}, "
+            f"missing={sorted(expected_top - set(raw))}."
+        )
+    if type(raw["schema_version"]) is not int or raw["schema_version"] != PROTOCOL_DEFINITION_SCHEMA_VERSION:
+        raise BenchError(
+            f"protocol definition schema_version must be {PROTOCOL_DEFINITION_SCHEMA_VERSION}."
+        )
+    if not isinstance(raw["protocol_name"], str) or not raw["protocol_name"].strip():
+        raise BenchError("protocol definition protocol_name must be a non-empty string.")
+    if not isinstance(raw["description"], str) or not raw["description"].strip():
+        raise BenchError("protocol definition description must be a non-empty string.")
+
+    model = raw["model"]
+    model_fields = {item.name for item in dataclasses.fields(ModelConfig)}
+    if not isinstance(model, dict) or set(model) != model_fields:
+        actual = set(model) if isinstance(model, dict) else set()
+        raise BenchError(
+            f"protocol definition model keys differ: unknown={sorted(actual - model_fields)}, "
+            f"missing={sorted(model_fields - actual)}."
+        )
+    if any(type(value) is not int or value < 1 for value in model.values()):
+        raise BenchError("all protocol model dimensions must be positive integers.")
+    model_config = ModelConfig(**model)
+    if model_config.top_k > model_config.experts:
+        raise BenchError("protocol model top_k cannot exceed experts.")
+
+    design = raw["design"]
+    design_fields = {
+        "required_arm_ids", "control_arm", "matched_arm", "primary_arm",
+        "primary_capacity_factor",
+    }
+    if not isinstance(design, dict) or set(design) != design_fields:
+        actual = set(design) if isinstance(design, dict) else set()
+        raise BenchError(
+            f"protocol definition design keys differ: unknown={sorted(actual - design_fields)}, "
+            f"missing={sorted(design_fields - actual)}."
+        )
+    required_arm_ids = design["required_arm_ids"]
+    if (
+        not isinstance(required_arm_ids, list)
+        or not required_arm_ids
+        or any(not isinstance(item, str) or not item for item in required_arm_ids)
+        or len(set(required_arm_ids)) != len(required_arm_ids)
+    ):
+        raise BenchError("design.required_arm_ids must be a non-empty unique string list.")
+    for key in ("control_arm", "matched_arm", "primary_arm"):
+        if not isinstance(design[key], str) or not design[key]:
+            raise BenchError(f"design.{key} must be a non-empty string.")
+    primary_factor = design["primary_capacity_factor"]
+    if type(primary_factor) not in (int, float) or not math.isfinite(primary_factor):
+        raise BenchError("design.primary_capacity_factor must be a finite number.")
+
+    arms_raw = raw["arms"]
+    if not isinstance(arms_raw, list) or not arms_raw:
+        raise BenchError("protocol definition arms must be a non-empty list.")
+    arm_specs = []
+    arm_ids = set()
+    arm_fields = {"id", "name", "role", "input_signal", "requires_gate", "default_params"}
+    for item in arms_raw:
+        if not isinstance(item, dict) or set(item) != arm_fields:
+            raise BenchError("each protocol arm must have exactly the declared arm fields.")
+        for key in ("id", "name", "role", "input_signal"):
+            if not isinstance(item[key], str) or not item[key].strip():
+                raise BenchError(f"arm {item.get('id', '?')!r}: {key} must be a non-empty string.")
+        if item["role"] not in ("control", "matched_signal", "baseline", "candidate"):
+            raise BenchError(f"arm {item['id']!r} has an unsupported role {item['role']!r}.")
+        if item["input_signal"] not in {
+            "none", "requested", "admitted", "aux_loss", "score_margin",
+            "integral_derivative", "population_load", "score_gradient",
+        }:
+            raise BenchError(
+                f"arm {item['id']!r} has unsupported input_signal {item['input_signal']!r}."
+            )
+        if item["id"] in arm_ids:
+            raise BenchError(f"duplicate arm id {item['id']!r} in protocol definition.")
+        arm_ids.add(item["id"])
+        if type(item["requires_gate"]) is not bool:
+            raise BenchError(f"arm {item['id']} requires_gate must be a boolean.")
+        if not isinstance(item["default_params"], dict):
+            raise BenchError(f"arm {item['id']} default_params must be an object.")
+        arm_specs.append(ArmSpec(**item))
+
+    if set(required_arm_ids) - arm_ids:
+        raise BenchError("design.required_arm_ids references an undeclared arm.")
+    if (design["control_arm"], design["matched_arm"], design["primary_arm"]) != tuple(required_arm_ids):
+        raise BenchError(
+            "required_arm_ids must be ordered [control_arm, matched_arm, primary_arm]."
+        )
+    arm_by_id = {spec.id: spec for spec in arm_specs}
+    defaults = raw["defaults"]
+    default_fields = {
+        "arm_ids", "capacity_names", "seeds", "seed_provenance", "token_budget",
+        "data_manifest_sha256", "primary_outcome", "bootstrap_replicates", "bootstrap_seed",
+    }
+    if not isinstance(defaults, dict) or set(defaults) != default_fields:
+        actual = set(defaults) if isinstance(defaults, dict) else set()
+        raise BenchError(
+            f"protocol definition defaults keys differ: unknown={sorted(actual - default_fields)}, "
+            f"missing={sorted(default_fields - actual)}."
+        )
+    for key in ("arm_ids", "capacity_names"):
+        value = defaults[key]
+        if not isinstance(value, list) or not value or any(not isinstance(v, str) for v in value):
+            raise BenchError(f"defaults.{key} must be a non-empty string list.")
+        if len(set(value)) != len(value):
+            raise BenchError(f"defaults.{key} must not contain duplicates.")
+    if set(defaults["arm_ids"]) - arm_ids:
+        raise BenchError("defaults.arm_ids references an undeclared arm.")
+    if set(required_arm_ids) - set(defaults["arm_ids"]):
+        raise BenchError("defaults.arm_ids must include every required design arm.")
+    if any(arm_by_id[arm_id].requires_gate for arm_id in defaults["arm_ids"]):
+        raise BenchError("default arm selection cannot include a gated arm.")
+    if arm_by_id[design["control_arm"]].role != "control":
+        raise BenchError("design.control_arm must refer to an arm with role 'control'.")
+    if any(
+        arm_by_id[arm_id].role != "matched_signal"
+        for arm_id in (design["matched_arm"], design["primary_arm"])
+    ):
+        raise BenchError("design matched_arm and primary_arm must have role 'matched_signal'.")
+    if (
+        arm_by_id[design["matched_arm"]].default_params
+        != arm_by_id[design["primary_arm"]].default_params
+    ):
+        raise BenchError("matched and primary arm defaults must be identical in the source JSON.")
+    seeds = defaults["seeds"]
+    if (
+        not isinstance(seeds, list)
+        or not seeds
+        or any(type(seed) is not int or seed < 0 for seed in seeds)
+        or len(set(seeds)) != len(seeds)
+    ):
+        raise BenchError("defaults.seeds must be a non-empty list of unique nonnegative integers.")
+    if defaults["seed_provenance"] not in ("dev-default", "power-calculated"):
+        raise BenchError("defaults.seed_provenance is invalid.")
+    token_budget = defaults["token_budget"]
+    if token_budget is not None and (type(token_budget) is not int or token_budget < 1):
+        raise BenchError("defaults.token_budget must be null or a positive integer.")
+    data_sha = defaults["data_manifest_sha256"]
+    if data_sha is not None and (
+        not isinstance(data_sha, str)
+        or len(data_sha) != 64
+        or any(char not in "0123456789abcdef" for char in data_sha)
+    ):
+        raise BenchError("defaults.data_manifest_sha256 must be null or a lowercase SHA-256.")
+    if not isinstance(defaults["primary_outcome"], str) or not defaults["primary_outcome"]:
+        raise BenchError("defaults.primary_outcome must be a non-empty string.")
+    for key in ("bootstrap_replicates", "bootstrap_seed"):
+        if type(defaults[key]) is not int or defaults[key] < (1 if key == "bootstrap_replicates" else 0):
+            raise BenchError(f"defaults.{key} has an invalid integer value.")
+
+    capacities_raw = raw["capacity_conditions"]
+    if not isinstance(capacities_raw, list) or not capacities_raw:
+        raise BenchError("protocol definition capacity_conditions must be a non-empty list.")
+    capacity_fields = {"name", "factor", "role"}
+    capacity_conditions = []
+    capacity_names = set()
+    capacity_factors = set()
+    no_drop_conditions = 0
+    for item in capacities_raw:
+        if not isinstance(item, dict) or set(item) != capacity_fields:
+            raise BenchError("each capacity condition must have exactly name, factor, and role.")
+        if any(not isinstance(item[key], str) or not item[key] for key in ("name", "role")):
+            raise BenchError("capacity names and roles must be non-empty strings.")
+        if item["name"] in capacity_names:
+            raise BenchError(f"duplicate capacity name {item['name']!r}.")
+        capacity_names.add(item["name"])
+        factor = item["factor"]
+        if factor is None:
+            no_drop_conditions += 1
+        else:
+            if type(factor) not in (int, float) or not math.isfinite(factor) or factor <= 0:
+                raise BenchError(
+                    f"capacity {item['name']} factor must be null or positive finite number."
+                )
+            if factor in capacity_factors:
+                raise BenchError(f"duplicate capacity factor {factor!r}.")
+            capacity_factors.add(factor)
+        capacity_conditions.append(CapacityCondition(**item))
+    if no_drop_conditions != 1:
+        raise BenchError("capacity_conditions must declare exactly one no-drop condition.")
+    if set(defaults["capacity_names"]) - capacity_names:
+        raise BenchError("defaults.capacity_names references an undeclared capacity.")
+    if "disabled" not in defaults["capacity_names"]:
+        raise BenchError("defaults.capacity_names must include the disabled control.")
+    primary_conditions = [
+        condition for condition in capacity_conditions if condition.factor == primary_factor
+    ]
+    if len(primary_conditions) != 1:
+        raise BenchError(
+            "design.primary_capacity_factor must identify exactly one capacity condition."
+        )
+    if primary_conditions[0].name not in defaults["capacity_names"]:
+        raise BenchError("defaults.capacity_names must include the primary capacity condition.")
+    return {
+        "protocol_name": raw["protocol_name"],
+        "model": model_config,
+        "design": dict(design),
+        "arms": tuple(arm_specs),
+        "capacity_conditions": tuple(capacity_conditions),
+        "defaults": dict(defaults),
+        "source_manifest_name": source_path.name,
+        "source_manifest_sha256": hashing.sha256_file(source_path),
+    }
+
+
+def _validate_definition_against_frozen(definition: dict) -> None:
+    """benchmark_protocol.json must mirror the frozen Steps 1-7 spec.
+
+    The JSON is the reviewable source manifest (remote sweep runner);
+    the frozen constants above are authoritative. Any divergence --
+    seeds, primary outcome, arm identity/gates, frozen numeric params,
+    capacities, model -- fails closed at import.
+    """
+    def fail(what: str) -> None:
+        raise BenchError(
+            f"benchmark_protocol.json diverges from the frozen specification: {what}."
+        )
+
+    if definition["protocol_name"] != PROTOCOL_NAME:
+        fail("protocol_name")
+    if definition["model"] != ModelConfig():
+        fail("model")
+    design = definition["design"]
+    if tuple(design["required_arm_ids"]) != REQUIRED_ARMS:
+        fail("design.required_arm_ids")
+    if (design["control_arm"], design["matched_arm"], design["primary_arm"]) != (
+        CONTROL_ARM, MATCHED_ARM, PRIMARY_ARM,
+    ):
+        fail("design arms")
+    if float(design["primary_capacity_factor"]) != PRIMARY_CAPACITY:
+        fail("design.primary_capacity_factor")
+    json_arms = definition["arms"]
+    if [spec.id for spec in json_arms] != [spec.id for spec in ARM_SPECS]:
+        fail("arm lineup")
+    for json_spec, frozen in zip(json_arms, ARM_SPECS):
+        if (json_spec.name, json_spec.role, json_spec.input_signal,
+                json_spec.requires_gate) != (
+                frozen.name, frozen.role, frozen.input_signal, frozen.requires_gate):
+            fail(f"arm {frozen.id} identity/gate")
+        for key, value in json_spec.default_params.items():
+            if frozen.default_params.get(key) != value:
+                fail(f"arm {frozen.id} default_params[{key!r}]")
+    if definition["capacity_conditions"] != CAPACITY_CONDITIONS:
+        fail("capacity_conditions")
+    defaults = definition["defaults"]
+    if tuple(defaults["seeds"]) != CONFIRMATORY_SEEDS:
+        fail("defaults.seeds (frozen confirmatory set)")
+    if defaults["primary_outcome"] != PRIMARY_OUTCOME:
+        fail("defaults.primary_outcome (Step 1 freeze)")
+    if tuple(defaults["arm_ids"]) != tuple(
+        spec.id for spec in ARM_SPECS if not spec.requires_gate
+    ):
+        fail("defaults.arm_ids (ungated default lineup)")
+    if tuple(defaults["capacity_names"]) != tuple(
+        condition.name for condition in CAPACITY_CONDITIONS
+    ):
+        fail("defaults.capacity_names")
+
+
+PROTOCOL_DEFINITION = load_protocol_definition()
+_validate_definition_against_frozen(PROTOCOL_DEFINITION)
+
+
+def _ensure_protocol_source_unchanged() -> None:
+    current_sha = hashing.sha256_file(PROTOCOL_DEFINITION_PATH)
+    if current_sha != PROTOCOL_DEFINITION["source_manifest_sha256"]:
+        raise BenchError(
+            "protocol-definition JSON changed after it was loaded; restart the "
+            "command so the source and in-memory design cannot diverge."
+        )
+
+
 def _validate_gate_evidence(
     arm_id: str, params: Mapping[str, Any], *, gate_passed: bool
 ) -> list[str]:
@@ -565,6 +862,8 @@ class ExperimentProtocol:
     log_interval: int = LOG_INTERVAL
     bootstrap_replicates: int = 10000
     bootstrap_seed: int = 0
+    source_manifest_sha256: str | None = None
+    source_manifest_name: str | None = None
 
     def validate(self) -> None:
         # Every malformed payload must surface as BenchError, never as a
@@ -940,6 +1239,19 @@ class ExperimentProtocol:
                     f"{field_name} is frozen at {expected!r} "
                     f"(Steps 4-6 / LR freeze); got {actual!r}."
                 )
+        if self.source_manifest_sha256 is not None and (
+            not isinstance(self.source_manifest_sha256, str)
+            or len(self.source_manifest_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in self.source_manifest_sha256)
+        ):
+            raise BenchError("source_manifest_sha256 must be a lowercase SHA-256 or null.")
+        if self.source_manifest_name is not None and (
+            not isinstance(self.source_manifest_name, str)
+            or not self.source_manifest_name.strip()
+        ):
+            raise BenchError("source_manifest_name must be a non-empty string or null.")
+        if (self.source_manifest_sha256 is None) != (self.source_manifest_name is None):
+            raise BenchError("source manifest name and SHA-256 must either both be present or both be null.")
 
     @property
     def complete(self) -> bool:
@@ -1020,6 +1332,7 @@ def _protocol_from_dict(obj: Mapping[str, Any]) -> ExperimentProtocol:
     if "arm_params" in obj and not isinstance(obj["arm_params"], Mapping):
         raise BenchError("ExperimentProtocol.arm_params must be an object.")
     expected = {f.name for f in dataclasses.fields(ExperimentProtocol)}
+    optional_source_fields = {"source_manifest_sha256", "source_manifest_name"}
     unknown = set(obj) - expected
     legacy_optional = {
         "secondary_outcome",
@@ -1054,7 +1367,7 @@ def _protocol_from_dict(obj: Mapping[str, Any]) -> ExperimentProtocol:
         "moe_token_dispatcher_type", "moe_token_drop_policy",
         "log_interval",
     }
-    missing = expected - set(obj) - legacy_optional
+    missing = expected - set(obj) - legacy_optional - optional_source_fields
     if unknown or missing:
         raise BenchError(
             f"ExperimentProtocol: unknown keys {sorted(unknown, key=repr)}, "
@@ -1087,6 +1400,8 @@ def _protocol_from_dict(obj: Mapping[str, Any]) -> ExperimentProtocol:
     # recorded. A legacy gated/confirmatory payload missing contract
     # fields therefore fails validate() explicitly (callers validate
     # after from_dict; load_plan always does).
+    payload.setdefault("source_manifest_sha256", None)
+    payload.setdefault("source_manifest_name", None)
     try:
         model_payload = payload["model"]
         if not isinstance(model_payload, dict):
@@ -1100,6 +1415,12 @@ def _protocol_from_dict(obj: Mapping[str, Any]) -> ExperimentProtocol:
                 f"missing keys {sorted(model_fields - model_keys, key=repr)}."
             )
         payload["model"] = ModelConfig(**model_payload)
+        if not isinstance(payload["arm_ids"], (list, tuple)):
+            raise BenchError("ExperimentProtocol.arm_ids must be a list.")
+        if not isinstance(payload["capacity_names"], (list, tuple)):
+            raise BenchError("ExperimentProtocol.capacity_names must be a list.")
+        if not isinstance(payload["seeds"], (list, tuple)):
+            raise BenchError("ExperimentProtocol.seeds must be a list.")
         payload["arm_ids"] = tuple(payload["arm_ids"])
         payload["capacity_names"] = tuple(payload["capacity_names"])
         payload["seeds"] = tuple(payload["seeds"])
@@ -1117,18 +1438,18 @@ def default_protocol(
     seeds: tuple[int, ...] | None = None,
     plan_kind: str = PLAN_KIND_CONFIRMATORY,
     arm_ids: tuple[str, ...] | None = None,
-    capacity_names: tuple[str, ...] = tuple(c.name for c in CAPACITY_CONDITIONS),
+    capacity_names: tuple[str, ...] | None = None,
     token_budget: int | None = None,
     data_manifest_sha256: str | None = None,
-    seed_provenance: str = "dev-default",
-    bootstrap_replicates: int = 10000,
-    bootstrap_seed: int = 0,
+    seed_provenance: str | None = None,
+    bootstrap_replicates: int | None = None,
+    bootstrap_seed: int | None = None,
     gated_arms: tuple[str, ...] = (),
     gate_evidence: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ExperimentProtocol:
-    """Build a protocol with the design defaults (section 3 candidate lineup).
+    """Build a plan protocol from the versioned JSON source of truth.
 
-    Seeds default to the single frozen source: ``CONFIRMATORY_SEEDS`` for a
+    Seeds default to the single frozen source (mirrored in benchmark_protocol.json, cross-validated at load): ``CONFIRMATORY_SEEDS`` for a
     confirmatory plan, ``(DEV_SEED,)`` for an explicitly marked dev plan.
 
     The default arm lineup is the UNGATED arms only (M0, M2, M3): gated
@@ -1161,6 +1482,21 @@ def default_protocol(
             )
     if gate_evidence is not None and not isinstance(gate_evidence, Mapping):
         raise BenchError("default_protocol gate_evidence must be an object.")
+    _ensure_protocol_source_unchanged()
+    definition = PROTOCOL_DEFINITION
+    defaults = definition["defaults"]
+    if capacity_names is None:
+        capacity_names = tuple(defaults["capacity_names"])
+    if seed_provenance is None:
+        seed_provenance = defaults["seed_provenance"]
+    if bootstrap_replicates is None:
+        bootstrap_replicates = defaults["bootstrap_replicates"]
+    if bootstrap_seed is None:
+        bootstrap_seed = defaults["bootstrap_seed"]
+    if token_budget is None:
+        token_budget = defaults["token_budget"]
+    if data_manifest_sha256 is None:
+        data_manifest_sha256 = defaults["data_manifest_sha256"]
     if seeds is None:
         seeds = (DEV_SEED,) if plan_kind == PLAN_KIND_DEV else CONFIRMATORY_SEEDS
     if arm_ids is None:
@@ -1203,8 +1539,8 @@ def default_protocol(
             )
         arm_params[arm_id]["gate_passed"] = True
     protocol = ExperimentProtocol(
-        protocol_name=PROTOCOL_NAME,
-        model=ModelConfig(),
+        protocol_name=definition["protocol_name"],
+        model=definition["model"],
         arm_ids=tuple(arm_ids),
         arm_params=arm_params,
         capacity_names=tuple(capacity_names),
@@ -1216,6 +1552,8 @@ def default_protocol(
         plan_kind=plan_kind,
         bootstrap_replicates=bootstrap_replicates,
         bootstrap_seed=bootstrap_seed,
+        source_manifest_sha256=definition["source_manifest_sha256"],
+        source_manifest_name=definition["source_manifest_name"],
     )
     protocol.validate()
     return protocol
@@ -1367,7 +1705,12 @@ def plan_matrix(
 
 
 def protocol_hash_of(protocol: ExperimentProtocol) -> str:
-    return hashing.sha256_text(jsonlio.dumps_json_canonical(protocol.to_dict()))
+    payload = protocol.to_dict()
+    # Preserve hashes of plans written before source-manifest binding was added.
+    if payload.get("source_manifest_sha256") is None:
+        payload.pop("source_manifest_sha256", None)
+        payload.pop("source_manifest_name", None)
+    return hashing.sha256_text(jsonlio.dumps_json_canonical(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -1391,6 +1734,14 @@ def write_plan(protocol: ExperimentProtocol, out_path) -> dict:
         "plan_kind": protocol.plan_kind,
         "protocol": protocol.to_dict(),
         "protocol_hash": protocol_hash_of(protocol),
+        "protocol_source": (
+            {
+                "name": protocol.source_manifest_name,
+                "sha256": protocol.source_manifest_sha256,
+            }
+            if protocol.source_manifest_sha256 is not None
+            else None
+        ),
         "complete": protocol.complete,
         "cells": [cell.to_dict() for cell in cells],
         "cell_count": len(cells),
@@ -1410,6 +1761,7 @@ def write_plan(protocol: ExperimentProtocol, out_path) -> dict:
 
 def load_plan(path) -> dict:
     """Load a plan and re-derive its matrix to verify determinism."""
+    _ensure_protocol_source_unchanged()
     plan = jsonlio.read_json(path)
     if not isinstance(plan, Mapping):
         raise BenchError(f"plan at {path} must be a JSON object.")
@@ -1435,6 +1787,26 @@ def load_plan(path) -> dict:
             "file was edited or is corrupt."
         )
     protocol = _protocol_from_dict(plan["protocol"])
+    if (
+        protocol.source_manifest_sha256 is not None
+        and protocol.source_manifest_sha256
+        != PROTOCOL_DEFINITION["source_manifest_sha256"]
+    ):
+        raise BenchError(
+            "plan was created from a different protocol-definition JSON. "
+            "Restore the matching versioned source manifest before loading this plan."
+        )
+    source = plan.get("protocol_source")
+    expected_source = (
+        {
+            "name": protocol.source_manifest_name,
+            "sha256": protocol.source_manifest_sha256,
+        }
+        if protocol.source_manifest_sha256 is not None
+        else None
+    )
+    if source != expected_source:
+        raise BenchError("plan protocol_source does not match its protocol payload.")
     protocol.validate()
     if "plan_kind" in plan and plan["plan_kind"] != protocol.plan_kind:
         raise BenchError(

@@ -249,7 +249,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bench_sub = bench_parser.add_subparsers(dest="bench_command", required=True)
 
-    bench_plan = bench_sub.add_parser("plan", help="write the reviewable run plan")
+    bench_plan = bench_sub.add_parser(
+        "plan",
+        help="expand the versioned JSON protocol source into a reviewable run plan",
+    )
     bench_plan.add_argument("--out", required=True, help="plan.json path (immutable once written)")
     bench_plan.add_argument(
         "--seeds",
@@ -266,11 +269,11 @@ def build_parser() -> argparse.ArgumentParser:
         f"(seed {DEV_SEED} only, never complete)",
     )
     bench_plan.add_argument(
-        "--arms", default=None, help="comma-separated arm ids (default: the ungated arms)"
+        "--arms", default=None,
+        help="comma-separated arm ids (default: ungated arms from source protocol JSON)",
     )
-    bench_plan.add_argument(
-        "--capacities", default="disabled,slack_125,nominal_100,stress_075"
-    )
+    bench_plan.add_argument("--capacities", default=None,
+                            help="comma-separated capacities (default: source protocol JSON)")
     bench_plan.add_argument("--token-budget", type=int, default=None)
     bench_plan.add_argument("--data-manifest-sha", default=None)
     bench_plan.add_argument(
@@ -373,6 +376,54 @@ def build_parser() -> argparse.ArgumentParser:
     _add_launch_args(bench_launch_megatron)
     bench_launch_megatron.add_argument("--out-root", required=True)
     bench_launch_megatron.add_argument("--timeout-s", type=float, default=None)
+
+    bench_sweep = bench_sub.add_parser(
+        "sweep",
+        help="preview or sequentially run selected cells with resume and attempt tracking",
+    )
+    bench_sweep.add_argument("--plan", required=True)
+    bench_sweep.add_argument("--out-root", required=True)
+    bench_sweep.add_argument("--megatron-root", required=True)
+    bench_sweep.add_argument("--megatron-script", default=None)
+    bench_sweep.add_argument("--nproc-per-node", type=int, required=True)
+    bench_sweep.add_argument("--device-ids", default=None, help="e.g. 0,1,2")
+    bench_sweep.add_argument("--data-train", required=True)
+    bench_sweep.add_argument("--data-valid", required=True)
+    bench_sweep.add_argument("--data-test", default=None, help="dev plans only; confirmatory sweeps reject a test prefix (Step 4)")
+    bench_sweep.add_argument("--tokenizer-dir", required=True)
+    bench_sweep.add_argument(
+        "--extra-arg",
+        action="append",
+        default=[],
+        help="additional Megatron flags (owned/denied flags are refused)",
+    )
+    bench_sweep.add_argument(
+        "--scope", default="global", choices=["global", "local"],
+        help="controller aggregation scope (local is a labeled secondary factor)",
+    )
+    bench_sweep.add_argument(
+        "--allow-incomplete",
+        action="store_true",
+        help="dev smoke: allow an incomplete plan (never the primary stress cell)",
+    )
+    bench_sweep.add_argument("--arms", default=None, help="comma-separated plan arm ids")
+    bench_sweep.add_argument(
+        "--capacities", default=None, help="comma-separated plan capacity names"
+    )
+    bench_sweep.add_argument("--seeds", default=None, help="comma-separated plan seeds")
+    bench_sweep.add_argument(
+        "--expect-cells", type=int, default=None,
+        help="fail closed unless selection expands to this many cells",
+    )
+    bench_sweep.add_argument("--timeout-s", type=float, default=None)
+    bench_sweep.add_argument(
+        "--continue-on-error", action="store_true",
+        help="record a failed cell and continue to later cells",
+    )
+    bench_sweep.add_argument(
+        "--dry-run", action="store_true",
+        help="print the full selected command manifest without creating run outputs",
+    )
     return parser
 
 
@@ -551,16 +602,18 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
             )
         seeds = (
             tuple(int(item) for item in args.seeds.split(",") if item.strip())
-            if args.seeds
-            else None  # protocol default: confirmatory set, or dev seed
+            if args.seeds is not None
+            else None
         )
         arms = (
             tuple(item.strip() for item in args.arms.split(",") if item.strip())
-            if args.arms
+            if args.arms is not None
             else None
         )
-        capacities = tuple(
-            item.strip() for item in args.capacities.split(",") if item.strip()
+        capacities = (
+            tuple(item.strip() for item in args.capacities.split(",") if item.strip())
+            if args.capacities is not None
+            else None
         )
         gate_evidence = {}
         for item in args.gate_evidence:
@@ -588,6 +641,9 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
             f"({plan['plan_kind']} plan, "
             f"{'complete' if plan['complete'] else 'INCOMPLETE — frozen values missing'})"
         )
+        source = plan.get("protocol_source")
+        if source is not None:
+            print(f"protocol source: {source['name']} (sha256 {source['sha256']})")
         if dataset_name is not None:
             print(
                 f"data manifest: dataset {dataset_name}, build {build_name}, "
@@ -641,7 +697,7 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
         print(f"run {args.cell_id}: {state['state']} (exit={state['exit_code']})")
         return 0 if state["state"] == STATE_SUCCEEDED else 1
 
-    if args.bench_command in ("build-command", "launch-megatron"):
+    if args.bench_command in ("build-command", "launch-megatron", "sweep"):
         import json as json_module
         from pathlib import Path
 
@@ -672,6 +728,40 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
             scope=args.scope,
             allow_incomplete_plan=args.allow_incomplete,
         )
+        if args.bench_command == "sweep":
+            from moe_bench.bench.sweep import run_sweep
+
+            result = run_sweep(
+                Path(args.plan),
+                Path(args.out_root),
+                config,
+                arms=args.arms,
+                capacities=args.capacities,
+                seeds=args.seeds,
+                expected_cells=args.expect_cells,
+                timeout_s=args.timeout_s,
+                continue_on_error=args.continue_on_error,
+                dry_run=args.dry_run,
+            )
+            if result["dry_run"]:
+                print(json_module.dumps(result["manifest"], indent=2, sort_keys=True))
+                print(f"dry-run: {len(result['commands'])} cells; no run outputs created")
+                return 0
+            for gate_result in result["preflight"]:
+                print(
+                    f"[{gate_result['status'].upper()}] {gate_result['name']}: "
+                    f"{gate_result['detail']}"
+                )
+            for item in result["results"]:
+                suffix = f" ({item['failure']})" if item.get("failure") else ""
+                print(f"{item['cell_id']}: {item['status']} at {item['run_dir']}{suffix}")
+            failed = any(
+                item["status"] not in ("SUCCEEDED", "SKIPPED_SUCCEEDED")
+                for item in result["results"]
+            )
+            incomplete = len(result["results"]) != result["expected_cells"]
+            print(f"sweep registry: {result['registry']}")
+            return 1 if failed or incomplete else 0
         if args.bench_command == "build-command":
             plan = load_plan(args.plan)
             command = build_run_command(plan, args.cell_id, config)

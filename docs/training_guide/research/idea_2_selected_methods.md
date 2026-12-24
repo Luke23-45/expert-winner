@@ -214,7 +214,7 @@ training**:
   state handling.
 - No confirmatory results for M4 or M6 are established by this selection.
 
-The method gates in the [comparison design](../implementation_plan/experiment_comparison_design.md)
+The method gates in the [comparison design](../../implementation_plan/experiment_comparison_design.md)
 remain mandatory: pin the paper version and source; audit equations against
 code; verify deterministic fixtures and reference parity; define observation
 points under dropping; and check compatibility with the pinned score
@@ -227,11 +227,11 @@ stays out of the run plan under its published name.
 
 - [Idea 1 scope and four-arm definition](idea_1_requested_vs_admitted.md)
 - [Arm method catalog](arm_comparions_methods.md)
-- [Candidate comparison design and method gates](../implementation_plan/experiment_comparison_design.md)
-- [Candidate nine-arm lineup (superseded as the selection for this scoped study)](../implementation_plan/final_comparison_lineup.md)
-- [Typed arm protocol](../../src/moe_bench/bench/protocol.py)
-- [Launch builder](../../src/moe_bench/bench/launch_builder.py)
-- [Megatron adapter and source notes](../../experiments/megatron_feedback/README.md)
+- [Candidate comparison design and method gates](../../implementation_plan/experiment_comparison_design.md)
+- [Candidate nine-arm lineup (superseded as the selection for this scoped study)](../../implementation_plan/final_comparison_lineup.md)
+- [Typed arm protocol](../../../src/moe_bench/bench/protocol.py)
+- [Launch builder](../../../src/moe_bench/bench/launch_builder.py)
+- [Megatron adapter and source notes](../../../experiments/megatron_feedback/README.md)
 
 ### Primary method references
 

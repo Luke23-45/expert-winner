@@ -57,6 +57,7 @@ from moe_bench.bench.telemetry import (
     iter_telemetry,
     validate_record,
 )
+from moe_bench.bench.sweep import registry_run_dirs
 from moe_bench.data import jsonlio
 from moe_bench.data.errors import BenchError, ManifestError
 
@@ -351,9 +352,37 @@ def _check_run_has_no_skipped_steps(run_dir: Path, cell_id: str) -> None:
     # rank file is not parsed twice.
 
 
+def _validated_run_entry(run_dir: Path, label: str) -> dict:
+    """Summarize a run dir with state semantics bound, not trusted.
+
+    SUCCEEDED is only the launcher's terminal success (exit_code exactly
+    0, no recorded failure). A hand-edited state.json claiming SUCCEEDED
+    with a nonzero exit/failure must not enter pairs. Applies equally to
+    legacy one-dir-per-cell runs and sweep-registry attempt dirs.
+    """
+    entry = summarize_run_dir(run_dir)
+    if entry["state"] not in (STATE_SUCCEEDED, "FAILED", "RUNNING"):
+        raise BenchError(
+            f"run {label} has unknown state {entry['state']!r}; "
+            "expected SUCCEEDED/FAILED/RUNNING."
+        )
+    if entry["state"] == STATE_SUCCEEDED and (
+        type(entry["exit_code"]) is not int
+        or entry["exit_code"] != 0
+        or entry["failure"] is not None
+    ):
+        raise BenchError(
+            f"run {label} claims SUCCEEDED but exit_code="
+            f"{entry['exit_code']!r} failure={entry['failure']!r}; "
+            "SUCCEEDED requires exit_code 0 and no failure."
+        )
+    return entry
+
+
 def load_run_inventory(plan: Mapping, run_root: Path) -> dict:
     """Map every plan cell to its run status; missing runs are explicit."""
     cells = [RunCell.from_dict(cell) for cell in plan["cells"]]
+    resolved = registry_run_dirs(plan, run_root)
     inventory: dict[str, dict] = {}
     # Every directory under the run root is counted, including ones
     # without a state.json: a stray/partial run directory must show
@@ -373,27 +402,10 @@ def load_run_inventory(plan: Mapping, run_root: Path) -> dict:
     )
     for run_dir in iter_run_dirs(root):
         seen_dirs.add(run_dir.name)
-        entry = summarize_run_dir(run_dir)
-        # State semantics are bound, not trusted: SUCCEEDED is only
-        # the launcher's terminal success (exit_code exactly 0, no
-        # recorded failure). A hand-edited state.json claiming
-        # SUCCEEDED with a nonzero exit/failure must not enter pairs.
-        if entry["state"] not in (STATE_SUCCEEDED, "FAILED", "RUNNING"):
-            raise BenchError(
-                f"run {run_dir.name} has unknown state "
-                f"{entry['state']!r}; expected SUCCEEDED/FAILED/RUNNING."
-            )
-        if entry["state"] == STATE_SUCCEEDED and (
-            type(entry["exit_code"]) is not int
-            or entry["exit_code"] != 0
-            or entry["failure"] is not None
-        ):
-            raise BenchError(
-                f"run {run_dir.name} claims SUCCEEDED but exit_code="
-                f"{entry['exit_code']!r} failure={entry['failure']!r}; "
-                "SUCCEEDED requires exit_code 0 and no failure."
-            )
-        inventory[run_dir.name] = entry
+        inventory[run_dir.name] = _validated_run_entry(run_dir, run_dir.name)
+    for cell_id, run_dir in resolved.items():
+        if run_dir.is_dir() and (run_dir / "state.json").is_file():
+            inventory[cell_id] = _validated_run_entry(run_dir, cell_id)
     rows = []
     for cell in cells:
         entry = inventory.get(cell.cell_id)
@@ -407,9 +419,20 @@ def load_run_inventory(plan: Mapping, run_root: Path) -> dict:
                     "exit_code": entry["exit_code"],
                     "failure": entry["failure"],
                     "has_summary": entry["has_summary"],
+                    "run_dir": str(resolved.get(cell.cell_id, root / cell.cell_id)),
                 }
             )
-    extra = sorted(seen_dirs - {cell.cell_id for cell in cells})
+    if (Path(run_root) / "_runner" / "state.json").is_file():
+        registry = jsonlio.read_json(Path(run_root) / "_runner" / "state.json")
+        known_dirs = {
+            attempt["run_dir"]
+            for entry in registry.get("cells", {}).values()
+            for attempt in entry.get("attempts", [])
+            if isinstance(attempt, Mapping) and isinstance(attempt.get("run_dir"), str)
+        }
+        extra = sorted(seen_dirs - known_dirs - {"_runner"})
+    else:
+        extra = sorted(seen_dirs - {cell.cell_id for cell in cells})
     summary = {
         "cells_total": len(cells),
         "succeeded_with_summary": sum(
@@ -564,7 +587,7 @@ def analyze_plan(plan_path: Path, run_root: Path, *, out_dir: Path | None = None
                 f"run {cell['cell_id']} succeeded without a summary.json; "
                 "completed runs must record their primary outcome."
             )
-        run_dir = Path(run_root) / cell["cell_id"]
+        run_dir = Path(row.get("run_dir", Path(run_root) / cell["cell_id"]))
         _check_run_has_no_skipped_steps(run_dir, cell["cell_id"])
         summary = jsonlio.read_json(run_dir / SUMMARY_FILENAME)
         value = summary.get("validation_nll")
