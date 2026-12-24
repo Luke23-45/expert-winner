@@ -1,0 +1,139 @@
+{
+  "schema_version": 1,
+  "protocol_name": "moe-feedback-bench-v1",
+  "description": "Versioned source of truth for the MoE feedback real-workload benchmark. Candidate arms remain gated until their method-admission evidence is recorded.",
+  "model": {
+    "experts": 8,
+    "top_k": 2,
+    "moe_layers": 12,
+    "hidden_size": 768,
+    "sequence_length": 2048
+  },
+  "design": {
+    "required_arm_ids": ["M0", "M2", "M3"],
+    "control_arm": "M0",
+    "matched_arm": "M2",
+    "primary_arm": "M3",
+    "primary_capacity_factor": 0.75
+  },
+  "arms": [
+    {
+      "id": "M0",
+      "name": "no_balancing",
+      "role": "control",
+      "input_signal": "none",
+      "requires_gate": false,
+      "default_params": {}
+    },
+    {
+      "id": "M1",
+      "name": "switch_stmoe_aux_loss",
+      "role": "baseline",
+      "input_signal": "aux_loss",
+      "requires_gate": true,
+      "default_params": {"aux_loss_coeff": null}
+    },
+    {
+      "id": "M2",
+      "name": "admitted_count_signed_bias",
+      "role": "matched_signal",
+      "input_signal": "admitted",
+      "requires_gate": false,
+      "default_params": {"bias_update_rate": 0.001, "bias_init": "zero"}
+    },
+    {
+      "id": "M3",
+      "name": "requested_count_signed_bias",
+      "role": "matched_signal",
+      "input_signal": "requested",
+      "requires_gate": false,
+      "default_params": {"bias_update_rate": 0.001, "bias_init": "zero"}
+    },
+    {
+      "id": "M4",
+      "name": "kimi_quantile_balancing",
+      "role": "candidate",
+      "input_signal": "score_margin",
+      "requires_gate": true,
+      "default_params": {
+        "implementation": "kimi_k3_global_histogram",
+        "algorithm_version": "kimi_k3_report_v2",
+        "score_space": "sigmoid",
+        "aggregation_scope": "global_batch",
+        "reduction_group": "pinned_tp_dp_cp",
+        "cutoff": "top_k_plus_one_biased_score",
+        "tie_policy": "pinned_torch_topk",
+        "quantile_estimator": "pooled_histogram_linear_within_bin",
+        "rank_convention": "first_bin_cdf_at_least_ceil_target",
+        "padding_mask": "excluded_from_histogram",
+        "bias_centering": "zero_mean",
+        "update_interval": "global_training_step",
+        "histogram_bins": 1000,
+        "bias_init": "zero"
+      }
+    },
+    {
+      "id": "M5",
+      "name": "exact_quantile_balancing",
+      "role": "candidate",
+      "input_signal": "score_margin",
+      "requires_gate": true,
+      "default_params": {}
+    },
+    {
+      "id": "M6",
+      "name": "id_balancing",
+      "role": "candidate",
+      "input_signal": "integral_derivative",
+      "requires_gate": true,
+      "default_params": {
+        "algorithm_version": "id_balancing_v2",
+        "input_signal": "requested",
+        "aggregation_scope": "global_training_step",
+        "reduction_group": "pinned_tp_dp_cp",
+        "error_definition": "(mean_count_minus_count)_over_mean_count",
+        "derivative_gate": "previous_error_times_delta_positive",
+        "bias_centering": "zero_mean",
+        "empty_batch": "preserve_state",
+        "update_interval": "global_training_step",
+        "integral_gain": null,
+        "derivative_gain": null,
+        "bias_init": "zero",
+        "previous_error_init": "zero"
+      }
+    },
+    {
+      "id": "M7",
+      "name": "phi_balancing",
+      "role": "candidate",
+      "input_signal": "population_load",
+      "requires_gate": true,
+      "default_params": {}
+    },
+    {
+      "id": "M8",
+      "name": "load_error_injection",
+      "role": "candidate",
+      "input_signal": "score_gradient",
+      "requires_gate": true,
+      "default_params": {}
+    }
+  ],
+  "capacity_conditions": [
+    {"name": "disabled", "factor": null, "role": "no_drop_negative_control"},
+    {"name": "slack_125", "factor": 1.25, "role": "slack_operating_point"},
+    {"name": "nominal_100", "factor": 1.0, "role": "nominal_operating_point"},
+    {"name": "stress_075", "factor": 0.75, "role": "theorem_aligned_scarcity_stress"}
+  ],
+  "defaults": {
+    "arm_ids": ["M0", "M2", "M3"],
+    "capacity_names": ["disabled", "slack_125", "nominal_100", "stress_075"],
+    "seeds": [17, 18, 19, 20, 21],
+    "seed_provenance": "dev-default",
+    "token_budget": null,
+    "data_manifest_sha256": null,
+    "primary_outcome": "validation_nll_at_fixed_token_budget",
+    "bootstrap_replicates": 10000,
+    "bootstrap_seed": 0
+  }
+}

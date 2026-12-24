@@ -36,6 +36,7 @@ include = ["moe_bench*"]
 moe_bench = [
     "config/**/*.yaml",
     "py.typed",
+    "bench/*.json",
     "bench/adapters/patches/*.patch",
     "bench/adapters/sitecustomize/*.py",
 ]

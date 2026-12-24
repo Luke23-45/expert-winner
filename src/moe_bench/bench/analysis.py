@@ -38,6 +38,7 @@ from moe_bench.bench.protocol import (
     load_plan,
 )
 from moe_bench.bench.telemetry import TELEMETRY_DIR_NAME, iter_telemetry
+from moe_bench.bench.sweep import registry_run_dirs
 from moe_bench.data import jsonlio
 from moe_bench.data.errors import BenchError
 
@@ -75,11 +76,14 @@ def _check_run_has_no_skipped_steps(run_dir: Path, cell_id: str) -> None:
 def load_run_inventory(plan: Mapping, run_root: Path) -> dict:
     """Map every plan cell to its run status; missing runs are explicit."""
     cells = [RunCell.from_dict(cell) for cell in plan["cells"]]
+    resolved = registry_run_dirs(plan, run_root)
     inventory: dict[str, dict] = {}
     seen_dirs: set[str] = set()
     for run_dir in iter_run_dirs(Path(run_root)):
         seen_dirs.add(run_dir.name)
-        inventory[run_dir.name] = summarize_run_dir(run_dir)
+    for cell_id, run_dir in resolved.items():
+        if run_dir.is_dir() and (run_dir / "state.json").is_file():
+            inventory[cell_id] = summarize_run_dir(run_dir)
     rows = []
     for cell in cells:
         entry = inventory.get(cell.cell_id)
@@ -93,9 +97,20 @@ def load_run_inventory(plan: Mapping, run_root: Path) -> dict:
                     "exit_code": entry["exit_code"],
                     "failure": entry["failure"],
                     "has_summary": entry["has_summary"],
+                    "run_dir": str(resolved[cell.cell_id]),
                 }
             )
-    extra = sorted(seen_dirs - {cell.cell_id for cell in cells})
+    if (Path(run_root) / "_runner" / "state.json").is_file():
+        registry = jsonlio.read_json(Path(run_root) / "_runner" / "state.json")
+        known_dirs = {
+            attempt["run_dir"]
+            for entry in registry.get("cells", {}).values()
+            for attempt in entry.get("attempts", [])
+            if isinstance(attempt, Mapping) and isinstance(attempt.get("run_dir"), str)
+        }
+        extra = sorted(seen_dirs - known_dirs)
+    else:
+        extra = sorted(seen_dirs - {cell.cell_id for cell in cells})
     summary = {
         "cells_total": len(cells),
         "succeeded_with_summary": sum(
@@ -192,7 +207,7 @@ def analyze_plan(plan_path: Path, run_root: Path, *, out_dir: Path | None = None
                 f"run {cell['cell_id']} succeeded without a summary.json; "
                 "completed runs must record their primary outcome."
             )
-        run_dir = Path(run_root) / cell["cell_id"]
+        run_dir = Path(row.get("run_dir", Path(run_root) / cell["cell_id"]))
         _check_run_has_no_skipped_steps(run_dir, cell["cell_id"])
         summary = jsonlio.read_json(run_dir / SUMMARY_FILENAME)
         value = summary.get("validation_nll")

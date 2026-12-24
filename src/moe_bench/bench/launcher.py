@@ -18,17 +18,16 @@ Implements the run-safety rules of benchmark protocol section 13.1:
 * the plan is snapshotted into the run directory before launch, so every
   run carries the exact plan that authorized it.
 
-Interruption semantics: a KeyboardInterrupt (operator Ctrl-C) deliberately
-leaves the RUNNING state and hands the child process to the terminal's
-process group; the run is then treated as failed-but-present by the
-analyzer. Use process groups / session management on the training box for
-clean teardown.
+Interruption semantics: a timeout or KeyboardInterrupt terminates the full
+torchrun process group before the run is finalized as FAILED. Logs and partial
+artifacts remain available for inspection.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -50,6 +49,39 @@ STATE_RUNNING = "RUNNING"
 STATE_SUCCEEDED = "SUCCEEDED"
 STATE_FAILED = "FAILED"
 TERMINAL_STATES = (STATE_SUCCEEDED, STATE_FAILED)
+
+
+def _terminate_process_tree(process: subprocess.Popen) -> None:
+    """Stop the full torchrun process group before finalizing an attempt."""
+    if os.name == "nt":
+        if process.poll() is not None:
+            return
+        # torchrun can own worker children; terminating only its Python process
+        # would leave them writing into a run already marked failed.
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            capture_output=True,
+            check=False,
+        )
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(process.pid, 0)
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
 
 def prepare_run_dir(
@@ -104,6 +136,8 @@ def launch(
             "argv must be a non-empty list of non-empty strings (argv-only, "
             "never a shell string)."
         )
+    if timeout_s is not None and timeout_s <= 0:
+        raise BenchError("timeout_s must be positive when provided.")
     # A missing state file means the run never started, so it is not
     # terminal; only an existing terminal state refuses a relaunch.
     # load_run_state stays fail-closed for downstream readers (a run dir
@@ -135,19 +169,32 @@ def launch(
 
     exit_code: int | None = None
     failure: str | None = None
+    interrupted = False
     try:
         with open(logs_dir / STDOUT_FILENAME, "wb") as stdout_handle, open(
             logs_dir / STDERR_FILENAME, "wb"
         ) as stderr_handle:
-            completed = subprocess.run(  # noqa: S603 - argv-only by contract
+            process = subprocess.Popen(  # noqa: S603 - argv-only by contract
                 argv_list,
                 stdout=stdout_handle,
                 stderr=stderr_handle,
                 env=env,
-                timeout=timeout_s,
-                check=False,
+                start_new_session=os.name != "nt",
+                creationflags=(
+                    subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+                ),
             )
-        exit_code = int(completed.returncode)
+            try:
+                exit_code = int(process.wait(timeout=timeout_s))
+            except subprocess.TimeoutExpired:
+                failure = f"timeout after {timeout_s}s"
+                _terminate_process_tree(process)
+                exit_code = process.returncode
+            except KeyboardInterrupt:
+                failure = "interrupted by operator"
+                interrupted = True
+                _terminate_process_tree(process)
+                exit_code = process.returncode
     except subprocess.TimeoutExpired as exc:
         failure = f"timeout after {timeout_s}s"
         logger.warning("run at %s timed out: %s", run_dir, exc)
@@ -175,6 +222,8 @@ def launch(
         exit_code,
         duration_s,
     )
+    if interrupted:
+        raise KeyboardInterrupt
     return state
 
 
