@@ -95,7 +95,7 @@ behavior, the four-arm scope retains M0 and M1.
 
 ## 5. What the theorem establishes
 
-The project's [saturation-freeze theorem](../central_claim/theorem.md) studies
+The project's [saturation-freeze theorem](../../central_claim/theorem.md) studies
 a formal Top-\(K\) router with a gauge-normalized pressure update. Under
 uniform capacities, a uniform target, canonical clipping, and global
 saturation with aggregate capacity shortage, it proves:
@@ -115,11 +115,11 @@ unchanged-routing conclusion additionally requires fixed affinities and
 deterministic tie-breaking. The theorem does not prove that requested feedback
 immediately changes a discrete routing assignment, improves every trajectory,
 reduces aggregate overflow, or improves language-model quality. See the
-[theorem's full assumptions and limitations](../central_claim/theorem.md).
+[theorem's full assumptions and limitations](../../central_claim/theorem.md).
 
 ## 6. Existing synthetic evidence
 
-The tracked [synthetic audit report](../central_claim/evidence/report.md)
+The tracked [synthetic audit report](../../central_claim/evidence/report.md)
 records 500 CPU simulator runs: five conditions and 50 seeds per condition.
 In its two globally saturated shortage conditions:
 
@@ -133,7 +133,7 @@ overflow values are equal because total overflow is fixed when every expert
 stays saturated under aggregate shortage. The audit supports the mechanism
 and a load-imbalance effect in its declared simulator; it is not a trained
 language-model result or a real-workload comparison. The [central-claim
-summary](../central_claim/README.md) states the same evidence boundary.
+summary](../../central_claim/README.md) states the same evidence boundary.
 
 ## 7. What Idea 1 will measure empirically
 
@@ -190,11 +190,11 @@ actually run.
 
 ## 10. Project references
 
-- [Saturation-freeze theorem](../central_claim/theorem.md)
-- [Central-claim result and evidence boundaries](../central_claim/README.md)
-- [Synthetic audit report](../central_claim/evidence/report.md)
-- [Current comparison design](../implementation_plan/experiment_comparison_design.md)
-- [Current candidate lineup](../implementation_plan/final_comparison_lineup.md)
+- [Saturation-freeze theorem](../../central_claim/theorem.md)
+- [Central-claim result and evidence boundaries](../../central_claim/README.md)
+- [Synthetic audit report](../../central_claim/evidence/report.md)
+- [Current comparison design](../../implementation_plan/experiment_comparison_design.md)
+- [Current candidate lineup](../../implementation_plan/final_comparison_lineup.md)
 - [Arm comparison methods catalog](arm_comparions_methods.md)
-- [Megatron feedback adapter](../../experiments/megatron_feedback/adapter.py) and [adapter notes](../../experiments/megatron_feedback/README.md)
+- [Megatron feedback adapter](../../../experiments/megatron_feedback/adapter.py) and [adapter notes](../../../experiments/megatron_feedback/README.md)
 

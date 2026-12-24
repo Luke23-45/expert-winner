@@ -2,7 +2,7 @@
 
 ## Canonical source
 
-[`benchmark_protocol.json`](../../src/moe_bench/bench/benchmark_protocol.json) is
+[`benchmark_protocol.json`](../../../src/moe_bench/bench/benchmark_protocol.json) is
 the version-controlled source of truth for the real-workload benchmark design.
 It declares the model geometry, required causal arms, all candidate arms M0–M8,
 method default parameters and admission gates, capacity conditions, plan

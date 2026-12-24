@@ -65,7 +65,7 @@ theorem; results from the two should be described separately.
 
 ### What is established mathematically
 
-The project's [saturation-freeze theorem](../central_claim/theorem.md) proves
+The project's [saturation-freeze theorem](../../central_claim/theorem.md) proves
 the following conditional statement for its formal model:
 
 > With uniform expert capacities and a uniform target, canonical per-expert
@@ -86,7 +86,7 @@ always preferable outside these conditions.
 
 ### What evidence exists beyond the proof
 
-The tracked [synthetic audit report](../central_claim/evidence/report.md)
+The tracked [synthetic audit report](../../central_claim/evidence/report.md)
 describes 500 paired CPU simulator runs over five conditions and 50 seeds per
 condition. In its two globally saturated shortage conditions, admitted
 feedback produced no request-count changes in the audited trajectories;
@@ -129,7 +129,7 @@ feedback law fixed, changes routing/load behavior, language-model quality at
 equal training-token budgets, and runtime cost. A broader comparison then
 places that intervention alongside other methods where their published
 algorithms can be implemented faithfully and are compatible with the pinned
-setup. See the [comparison design](../implementation_plan/experiment_comparison_design.md)
+setup. See the [comparison design](../../implementation_plan/experiment_comparison_design.md)
 for the current candidate study's scope and limitations.
 
 ### What this idea can and cannot claim
@@ -202,14 +202,14 @@ its outcome.
 
 ### Project sources
 
-- [Theorem and its assumptions](../central_claim/theorem.md)
-- [Central-claim evidence and interpretation](../central_claim/README.md)
-- [Readable synthetic audit report](../central_claim/evidence/report.md)
-- [Real-workload benchmark protocol](../implementation_plan/real_workload_benchmark_protocol.md)
-- [Confirmatory comparison design](../implementation_plan/experiment_comparison_design.md)
-- [Current candidate comparison lineup](../implementation_plan/final_comparison_lineup.md)
+- [Theorem and its assumptions](../../central_claim/theorem.md)
+- [Central-claim evidence and interpretation](../../central_claim/README.md)
+- [Readable synthetic audit report](../../central_claim/evidence/report.md)
+- [Real-workload benchmark protocol](../../implementation_plan/real_workload_benchmark_protocol.md)
+- [Confirmatory comparison design](../../implementation_plan/experiment_comparison_design.md)
+- [Current candidate comparison lineup](../../implementation_plan/final_comparison_lineup.md)
 - [Arm comparison methods and repository mapping](arm_comparions_methods.md)
-- [Megatron feedback adapter](../../experiments/megatron_feedback/adapter.py) and its [implementation notes](../../experiments/megatron_feedback/README.md)
+- [Megatron feedback adapter](../../../experiments/megatron_feedback/adapter.py) and its [implementation notes](../../../experiments/megatron_feedback/README.md)
 
 ### Method references
 

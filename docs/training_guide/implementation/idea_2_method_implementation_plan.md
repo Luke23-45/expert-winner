@@ -2,13 +2,13 @@
 
 **Status:** M4 and M6-R development implementation paths have been added in code. They have **not** been executed, tested, built, trained, or admitted to a run plan. Admission gates remain closed. This report records the implementation and the remaining work; it does not claim runtime correctness or benchmark outcomes.
 
-**Decision inherited from** [Idea 2 selected methods](idea_2_selected_methods.md): implement and evaluate M4 (Kimi K3 Quantile Balancing, QB) and M6 (ID Balancing), with the selected M6 variant consuming requested pre-drop assignment counts (called **M6-R** here). M5, M7, and M8 remain outside this scoped comparison.
+**Decision inherited from** [Idea 2 selected methods](../research/idea_2_selected_methods.md): implement and evaluate M4 (Kimi K3 Quantile Balancing, QB) and M6 (ID Balancing), with the selected M6 variant consuming requested pre-drop assignment counts (called **M6-R** here). M5, M7, and M8 remain outside this scoped comparison.
 
 ## 1. Purpose and comparison scope
 
 Idea 1 remains the central question: M2 (admitted-count feedback) versus M3 (requested-count feedback), changing only the observation signal within the same signed-bias controller. Idea 2 adds two secondary comparisons: M3 versus M4, and M3 versus M6-R. M0 and M1 remain contextual arms. The intended scoped set is therefore M0, M1, M2, M3, M4, and M6, but M4 and M6 must stay blocked until their separate method gates pass.
 
-This plan answers how to implement the two methods faithfully enough to make that comparison reviewable. It does not choose the final capacity subset, token budget, seed count, or method-specific tuning budget. Those remain governed by the [real-workload benchmark protocol](../implementation_plan/real_workload_benchmark_protocol.md) and [comparison design](../implementation_plan/experiment_comparison_design.md).
+This plan answers how to implement the two methods faithfully enough to make that comparison reviewable. It does not choose the final capacity subset, token budget, seed count, or method-specific tuning budget. Those remain governed by the [real-workload benchmark protocol](../../implementation_plan/real_workload_benchmark_protocol.md) and [comparison design](../../implementation_plan/experiment_comparison_design.md).
 
 ## Current implementation state (2026-12-17)
 
@@ -56,7 +56,7 @@ Begin from the repository's pinned experiment contract, not a newer Megatron `ma
 - Keep the M4/M6 arms gated in `protocol.py` until their admission evidence exists. The selection note does not pass those gates.
 - Do not import options found only on current Megatron `main` into the pinned revision without adding and auditing a project implementation.
 
-Project references: [typed protocol](../../src/moe_bench/bench/protocol.py), [launch builder](../../src/moe_bench/bench/launch_builder.py), [pinned adapter](../../src/moe_bench/bench/adapters/megatron_62c063f2.py), [source audit helper](../../src/moe_bench/bench/adapters/source_audit.py), and [exploratory run protocol](../../experiments/megatron_feedback/protocol.yaml).
+Project references: [typed protocol](../../../src/moe_bench/bench/protocol.py), [launch builder](../../../src/moe_bench/bench/launch_builder.py), [pinned adapter](../../../src/moe_bench/bench/adapters/megatron_62c063f2.py), [source audit helper](../../../src/moe_bench/bench/adapters/source_audit.py), and [exploratory run protocol](../../../experiments/megatron_feedback/protocol.yaml).
 
 ## 4. Implementation architecture and remaining requirements
 
@@ -165,19 +165,19 @@ Only after both gates pass, revise the scoped protocol and plan generator to per
 
 ### Project decisions and design
 
-- [Selected Idea 2 methods](idea_2_selected_methods.md)
-- [Idea 1 requested-versus-admitted scope](idea_1_requested_vs_admitted.md)
-- [Arm comparison method catalog](arm_comparions_methods.md)
-- [Experiment comparison design and method gates](../implementation_plan/experiment_comparison_design.md)
-- [Real-workload benchmark protocol](../implementation_plan/real_workload_benchmark_protocol.md)
+- [Selected Idea 2 methods](../research/idea_2_selected_methods.md)
+- [Idea 1 requested-versus-admitted scope](../research/idea_1_requested_vs_admitted.md)
+- [Arm comparison method catalog](../research/arm_comparions_methods.md)
+- [Experiment comparison design and method gates](../../implementation_plan/experiment_comparison_design.md)
+- [Real-workload benchmark protocol](../../implementation_plan/real_workload_benchmark_protocol.md)
 
 ### Implementation sources
 
-- [Typed protocol and arm gate](../../src/moe_bench/bench/protocol.py)
-- [Launch builder and current arm wiring](../../src/moe_bench/bench/launch_builder.py)
-- [Pinned Megatron adapter](../../src/moe_bench/bench/adapters/megatron_62c063f2.py)
-- [Pinned source audit helper](../../src/moe_bench/bench/adapters/source_audit.py)
-- [Exploratory Megatron experiment protocol](../../experiments/megatron_feedback/protocol.yaml)
+- [Typed protocol and arm gate](../../../src/moe_bench/bench/protocol.py)
+- [Launch builder and current arm wiring](../../../src/moe_bench/bench/launch_builder.py)
+- [Pinned Megatron adapter](../../../src/moe_bench/bench/adapters/megatron_62c063f2.py)
+- [Pinned source audit helper](../../../src/moe_bench/bench/adapters/source_audit.py)
+- [Exploratory Megatron experiment protocol](../../../experiments/megatron_feedback/protocol.yaml)
 - [Megatron pinned router source](https://github.com/NVIDIA/Megatron-LM/blob/62c063f2b731b57b1c2031b2b4f4c6a769271ccb/megatron/core/transformer/moe/router.py)
 - [Megatron pinned QB helper](https://github.com/NVIDIA/Megatron-LM/blob/62c063f2b731b57b1c2031b2b4f4c6a769271ccb/megatron/core/transformer/moe/moe_utils.py)
 - [Megatron pinned global-batch finalizer](https://github.com/NVIDIA/Megatron-LM/blob/62c063f2b731b57b1c2031b2b4f4c6a769271ccb/megatron/core/distributed/finalize_model_grads.py)
