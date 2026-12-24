@@ -150,3 +150,45 @@ def test_id_validation_rejects_invalid_inputs_and_gains():
         update_id_bias(counts, bias, prev, integral_gain=float("nan"), derivative_gain=0.01)
     with pytest.raises(BenchError, match="positive"):
         update_id_bias(counts, bias, prev, integral_gain=0.0, derivative_gain=0.0)
+
+
+def test_id_frozen_gains_worsening_gate_and_zero_mean_centering():
+    # Frozen Step 3 gains Ki=Kd=0.006 in sigmoid score space.
+    # e_prev=0 at init: worsening gate closed on the first update no
+    # matter how large the error (previous_error * delta == 0).
+    first = update_id_bias(
+        torch.tensor([16, 0, 0, 0], dtype=torch.int64),
+        torch.zeros(4),
+        torch.zeros(4),
+        integral_gain=0.006,
+        derivative_gain=0.006,
+    )
+    assert first.derivative_gate.tolist() == [False] * 4
+    # e = [-3, 1, 1, 1]; bias = 0.006*e, already zero-mean.
+    assert first.bias.tolist() == pytest.approx(
+        [-0.018, 0.006, 0.006, 0.006], abs=1e-7
+    )
+
+    # Worsening error opens the gate; improving error keeps it closed.
+    # counts [14,2,0,0] -> e=[-2.5,-0.5,1,1], delta=[0.5,-1.5,0,0],
+    # e_prev*delta = [-1.5, -1.5, 0, 0] -> gate all closed (improving
+    # or unchanged), despite large errors.
+    second = update_id_bias(
+        torch.tensor([14, 2, 0, 0], dtype=torch.int64),
+        first.bias,
+        first.error,
+        integral_gain=0.006,
+        derivative_gain=0.006,
+    )
+    assert second.derivative_gate.tolist() == [False] * 4
+    assert second.bias.mean().item() == pytest.approx(0.0, abs=1e-7)
+
+    # Zero-mean centering also removes any pre-existing mean in bias.
+    shifted = update_id_bias(
+        torch.tensor([4, 4, 4, 4], dtype=torch.int64),
+        torch.tensor([1.0, 1.0, 1.0, 1.0]),
+        torch.zeros(4),
+        integral_gain=0.006,
+        derivative_gain=0.006,
+    )
+    assert shifted.bias.tolist() == pytest.approx([0.0] * 4, abs=1e-7)

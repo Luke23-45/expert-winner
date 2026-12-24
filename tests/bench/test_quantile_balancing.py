@@ -229,3 +229,14 @@ def test_qb_validation_failures():
         estimate_qb_bias(-bad_hist, torch.tensor(4, dtype=torch.int64), bias, top_k=1)
     with pytest.raises(BenchError, match="integer tensor dtype"):
         estimate_qb_bias(bad_hist.float(), torch.tensor(4, dtype=torch.int64), bias, top_k=1)
+
+
+def test_qb_bias_lives_in_sigmoid_score_space_not_logit_space():
+    # Logits [10, 0] with bias [0, 0.6]: sigmoid scores are ~[1.0, 0.5],
+    # so biased sigmoid scores are [1.0, 1.1] and expert 1 wins Top-1.
+    # In logit space [10, 0.6] expert 0 would win. Selection must follow
+    # the sigmoid-space rule (frozen bias_space disclosure).
+    logits = torch.tensor([[10.0, 0.0]], dtype=torch.float32)
+    bias = torch.tensor([0.0, 0.6], dtype=torch.float32)
+    selected, _, _ = routing_scores_and_histogram(logits, bias, top_k=1, bins=100)
+    assert selected.tolist() == [[1]]

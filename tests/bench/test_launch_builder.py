@@ -23,16 +23,33 @@ from moe_bench.bench.launch_builder import (
     bind_run_environment,
     build_run_command,
 )
-from moe_bench.bench.protocol import default_protocol, write_plan
+from moe_bench.bench.protocol import (
+    default_protocol,
+    m4_pending_gate_evidence,
+    write_plan,
+)
 from moe_bench.data.errors import BenchError
+
+
+def _passed_gate_evidence(arm="M4"):
+    evidence = m4_pending_gate_evidence()
+    evidence["status"] = "passed"
+    for entry in evidence["gpu_smoke_checklist"]:
+        entry["status"] = "passed"
+        entry["evidence_ref"] = f"runs/{arm}-dev999-{entry['capacity_name']}"
+    return evidence
+
+
+def _passed_m4_evidence():
+    return _passed_gate_evidence("M4")
 
 
 def _complete_plan(tmp_path):
     protocol = dataclasses.replace(
         default_protocol(
-            seeds=(1,),
+            # Exact confirmatory freeze (frozen seeds + all capacities):
+            # a subset plan is never complete.
             arm_ids=("M0", "M2", "M3"),
-            capacity_names=("disabled", "stress_075"),
             token_budget=4096,
             data_manifest_sha256="a" * 64,
             seed_provenance="power-calculated",
@@ -81,7 +98,6 @@ def _config(env_paths, **overrides) -> LaunchConfig:
         device_ids="0,1",
         data_train_prefix=env_paths["data_train"],
         data_valid_prefix=env_paths["data_valid"],
-        data_test_prefix=env_paths["data_test"],
         tokenizer_dir=env_paths["tokenizer_dir"],
         sitecustomize_dir=env_paths["sitecustomize_dir"],
         extra_args=(),
@@ -128,7 +144,7 @@ def test_primary_stress_command_is_fully_frozen(env_paths, tmp_path):
     assert joined[FLAG_LOAD_BALANCING_TYPE] == "none"
     assert joined[FLAG_AUX_LOSS_COEFF] == "0.0"
     assert FLAG_ENABLE_EXPERT_BIAS in argv
-    assert joined[FLAG_SEED] == "1"
+    assert joined[FLAG_SEED] in {"17", "23", "42", "101", "202"}
     assert joined[FLAG_BIAS_UPDATE_RATE] == "0.001"
     assert joined[FLAG_TRAIN_SAMPLES] == "2"  # 4096 // 2048
     assert joined[FLAG_TOKENIZER_MODEL] == str(env_paths["tokenizer_dir"])
@@ -141,7 +157,9 @@ def test_disabled_cell_omits_capacity_and_runs_no_controller(env_paths, tmp_path
         plan, _cell_by_arm(plan, "M0", "disabled"), _config(env_paths)
     )
     assert FLAG_CAPACITY_FACTOR not in command["argv"]
-    assert FLAG_ENABLE_EXPERT_BIAS not in command["argv"]
+    # Zero-init expert bias is enabled for measurement telemetry on M0;
+    # the adapter never updates it for the none arm.
+    assert FLAG_ENABLE_EXPERT_BIAS in command["argv"]
     assert command["signal"] == "none"
     assert command["env"]["MOE_BENCH_ARM"] == "none"
 
@@ -187,11 +205,16 @@ def test_unimplemented_candidate_arms_are_not_wired(env_paths, tmp_path):
             data_manifest_sha256="a" * 64,
             seed_provenance="power-calculated",
             gated_arms=("M5",),
+            gate_evidence={"M5": _passed_gate_evidence("M5")},
         ),
     )
     plan = write_plan(protocol, tmp_path / "gated.json")
     with pytest.raises(BenchError, match="not wired"):
-        build_run_command(plan, _cell_by_arm(plan, "M5", "disabled"), _config(env_paths))
+        build_run_command(
+            plan,
+            _cell_by_arm(plan, "M5", "disabled"),
+            _config(env_paths, allow_incomplete_plan=True),
+        )
 
 
 def test_incomplete_plan_gates_treatment_launches(env_paths, tmp_path):
@@ -218,8 +241,23 @@ def test_incomplete_plan_gates_treatment_launches(env_paths, tmp_path):
 
 def test_local_scope_is_a_controller_only_factor(env_paths, tmp_path):
     plan = _complete_plan(tmp_path)
+    # Protocol scope is frozen global: local M2/M3 is rejected for a
+    # complete/confirmatory plan, allowed only as a dev exploration.
+    with pytest.raises(BenchError, match="frozen 'global'"):
+        build_run_command(
+            plan, _cell_by_arm(plan, "M3", "stress_075"),
+            _config(env_paths, scope="local"),
+        )
+    dev_plan = write_plan(
+        default_protocol(
+            plan_kind="dev", arm_ids=("M0", "M2", "M3"),
+            capacity_names=("disabled", "stress_075"),
+        ),
+        tmp_path / "dev_local.json",
+    )
     command = build_run_command(
-        plan, _cell_by_arm(plan, "M3", "stress_075"), _config(env_paths, scope="local")
+        dev_plan, _cell_by_arm(dev_plan, "M3", "stress_075"),
+        _config(env_paths, scope="local", allow_incomplete_plan=True),
     )
     assert command["scope"] == "local"
     with pytest.raises(BenchError, match="scope factor"):
@@ -286,13 +324,12 @@ def test_owned_and_denied_routing_flags_including_equals_syntax(env_paths, tmp_p
 def test_m4_and_m6_build_commands_and_reject_local_scope_or_bad_gains(env_paths, tmp_path):
     protocol = dataclasses.replace(
         default_protocol(
-            seeds=(1,),
             arm_ids=("M0", "M2", "M3", "M4"),
-            capacity_names=("disabled", "stress_075"),
             token_budget=4096,
             data_manifest_sha256="a" * 64,
             seed_provenance="power-calculated",
             gated_arms=("M4",),
+            gate_evidence={"M4": _passed_m4_evidence()},
         ),
     )
     m4_plan = write_plan(protocol, tmp_path / "m4_plan.json")
@@ -310,31 +347,13 @@ def test_m4_and_m6_build_commands_and_reject_local_scope_or_bad_gains(env_paths,
             _config(env_paths, scope="local"),
         )
 
-    m6_base_params = {
-        k: v for k, v in protocol.arm_params.items() if k != "M4"
-    }
-    m6_protocol = dataclasses.replace(
-        protocol,
+    m6_protocol = default_protocol(
         arm_ids=("M0", "M2", "M3", "M6"),
-        arm_params={
-            **m6_base_params,
-            "M6": {
-                "algorithm_version": "id_balancing_v2",
-                "input_signal": "requested",
-                "aggregation_scope": "global_training_step",
-                "reduction_group": "pinned_tp_dp_cp",
-                "error_definition": "(mean_count_minus_count)_over_mean_count",
-                "derivative_gate": "previous_error_times_delta_positive",
-                "bias_centering": "zero_mean",
-                "empty_batch": "preserve_state",
-                "update_interval": "global_training_step",
-                "integral_gain": 0.006,
-                "derivative_gain": 0.006,
-                "bias_init": "zero",
-                "previous_error_init": "zero",
-                "gate_passed": True,
-            },
-        },
+        token_budget=4096,
+        data_manifest_sha256="a" * 64,
+        seed_provenance="power-calculated",
+        gated_arms=("M6",),
+        gate_evidence={"M6": _passed_gate_evidence("M6")},
     )
     m6_plan = write_plan(m6_protocol, tmp_path / "m6_plan.json")
     cmd_m6 = build_run_command(
@@ -345,19 +364,168 @@ def test_m4_and_m6_build_commands_and_reject_local_scope_or_bad_gains(env_paths,
     assert cmd_m6["env"]["MOE_BENCH_ID_DERIVATIVE_GAIN"] == "0.006"
     assert FLAG_ENABLE_EXPERT_BIAS in cmd_m6["argv"]
 
-    # Raw dict passed to build_run_command must also reject bool/(0,0) gains.
+    # Raw dict passed to build_run_command must also reject non-frozen gains.
     import copy
 
     bad_plan = copy.deepcopy(m6_plan)
     bad_plan["protocol"]["arm_params"]["M6"]["integral_gain"] = True
-    with pytest.raises(BenchError, match="numeric"):
+    with pytest.raises(BenchError, match="M6-R gate|gains are frozen"):
         build_run_command(
             bad_plan, _cell_by_arm(m6_plan, "M6", "stress_075"), _config(env_paths)
         )
     bad_zero = copy.deepcopy(m6_plan)
     bad_zero["protocol"]["arm_params"]["M6"]["integral_gain"] = 0.0
     bad_zero["protocol"]["arm_params"]["M6"]["derivative_gain"] = 0.0
-    with pytest.raises(BenchError, match="positive"):
+    with pytest.raises(BenchError, match="M6-R gate|gains are frozen"):
         build_run_command(
             bad_zero, _cell_by_arm(m6_plan, "M6", "stress_075"), _config(env_paths)
+        )
+
+
+def test_expert_bias_arms_include_m1():
+    from moe_bench.bench.launch_builder import EXPERT_BIAS_ARMS
+
+    assert set(EXPERT_BIAS_ARMS) == {"M0", "M1", "M2", "M3", "M4", "M6"}
+
+
+def _flag(argv, name):
+    return argv[argv.index(name) + 1]
+
+
+def test_m1_aux_loss_wiring_and_sigmoid_every_wired_arm(env_paths, tmp_path):
+    # Dev plan carries gated M1/M4/M6 for the gate smoke (seed 999).
+    protocol = default_protocol(
+        plan_kind="dev",
+        arm_ids=("M0", "M1", "M2", "M3", "M4", "M6"),
+        capacity_names=("disabled", "stress_075"),
+    )
+    plan = write_plan(protocol, tmp_path / "dev_plan.json")
+    assert plan["plan_kind"] == "dev"
+    config = _config(env_paths, allow_incomplete_plan=True)
+    for arm in ("M0", "M1", "M2", "M3", "M4", "M6"):
+        command = build_run_command(
+            plan, _cell_by_arm(plan, arm, "stress_075"), config
+        )
+        argv = command["argv"]
+        # Score space is sigmoid for every wired arm, no exceptions.
+        assert _flag(argv, FLAG_SCORE_FUNCTION) == "sigmoid"
+        assert FLAG_ENABLE_EXPERT_BIAS in argv
+        assert command["plan_kind"] == "dev"
+        assert command["env"]["MOE_BENCH_PLAN_KIND"] == "dev"
+        assert command["env"]["MOE_BENCH_SEED"] == "999"
+        if arm == "M1":
+            assert command["signal"] == "aux_loss"
+            assert _flag(argv, FLAG_LOAD_BALANCING_TYPE) == "aux_loss"
+            assert _flag(argv, FLAG_AUX_LOSS_COEFF) == "0.01"
+            assert command["env"]["MOE_BENCH_AUX_LOSS_COEFF"] == "0.01"
+            # Measurement-only bias: native update rate explicitly
+            # disabled (0.0), not left at the pinned 1e-3 default.
+            assert _flag(argv, FLAG_BIAS_UPDATE_RATE) == "0.0"
+        else:
+            assert _flag(argv, FLAG_LOAD_BALANCING_TYPE) == "none"
+            assert _flag(argv, FLAG_AUX_LOSS_COEFF) == "0.0"
+            assert "MOE_BENCH_AUX_LOSS_COEFF" not in command["env"]
+        if arm in ("M0", "M4", "M6"):
+            assert _flag(argv, FLAG_BIAS_UPDATE_RATE) == "0.0"
+        if arm in ("M2", "M3"):
+            assert _flag(argv, FLAG_BIAS_UPDATE_RATE) == "0.001"
+
+
+def test_dev_plan_gate_smoke_launch_rules(env_paths, tmp_path):
+    protocol = default_protocol(
+        plan_kind="dev",
+        arm_ids=("M0", "M2", "M3", "M4"),
+        capacity_names=("disabled", "slack_125", "nominal_100", "stress_075"),
+    )
+    plan = write_plan(protocol, tmp_path / "dev_m4.json")
+    # Without the explicit dev-smoke allowance, nothing launches.
+    with pytest.raises(BenchError, match="incomplete"):
+        build_run_command(
+            plan, _cell_by_arm(plan, "M4", "stress_075"), _config(env_paths)
+        )
+    # With it, every checklist capacity builds on seed 999 — including
+    # cf 0.75, which a confirmatory incomplete plan refuses.
+    config = _config(env_paths, allow_incomplete_plan=True)
+    for capacity in ("disabled", "slack_125", "nominal_100", "stress_075"):
+        command = build_run_command(
+            plan, _cell_by_arm(plan, "M4", capacity), config
+        )
+        assert command["signal"] == "qb"
+        assert command["env"]["MOE_BENCH_SEED"] == "999"
+
+
+def test_builder_rejects_tampered_m1_and_score_space(env_paths, tmp_path):
+    import copy
+
+    protocol = default_protocol(
+        plan_kind="dev",
+        arm_ids=("M0", "M1", "M2", "M3"),
+        capacity_names=("disabled",),
+    )
+    plan = write_plan(protocol, tmp_path / "dev_m1.json")
+    config = _config(env_paths, allow_incomplete_plan=True)
+    cell = _cell_by_arm(plan, "M1", "disabled")
+
+    bad_coeff = copy.deepcopy(plan)
+    bad_coeff["protocol"]["arm_params"]["M1"]["aux_loss_coeff"] = 0.001
+    with pytest.raises(BenchError, match="M1 gate|aux_loss_coeff is frozen"):
+        build_run_command(bad_coeff, cell, config)
+
+    bad_scope = copy.deepcopy(plan)
+    bad_scope["protocol"]["arm_params"]["M1"]["aux_loss_scope"] = "global_batch"
+    with pytest.raises(BenchError, match="M1 gate|aux_loss_scope is frozen"):
+        build_run_command(bad_scope, cell, config)
+
+    bad_score = copy.deepcopy(plan)
+    bad_score["protocol"]["arm_params"]["M1"]["score_space"] = "softmax"
+    with pytest.raises(BenchError, match="score_space is frozen"):
+        build_run_command(bad_score, cell, config)
+
+
+def test_raw_dict_cannot_bypass_gate_or_completeness(env_paths, tmp_path):
+    import copy
+
+    # Dev plan with gated M6 pending evidence; raw dict flips the flags.
+    protocol = default_protocol(
+        plan_kind="dev",
+        arm_ids=("M0", "M2", "M3", "M6"),
+        capacity_names=("disabled", "stress_075"),
+    )
+    plan = write_plan(protocol, tmp_path / "dev_raw.json")
+    cell = _cell_by_arm(plan, "M6", "disabled")
+    config = _config(env_paths, allow_incomplete_plan=True)
+    # Sanity: the honest dev plan builds (gate smoke).
+    assert build_run_command(plan, cell, config)["signal"] == "id_requested"
+
+    # Bare gate_passed in a raw dict: refused by protocol validation.
+    bare = copy.deepcopy(plan)
+    bare["protocol"]["arm_params"]["M6"]["gate_passed"] = True
+    with pytest.raises(BenchError, match="still pending"):
+        build_run_command(bare, cell, config)
+
+    # Claiming completeness for a dev/subset plan: refused.
+    claimed = copy.deepcopy(plan)
+    claimed["complete"] = True
+    with pytest.raises(BenchError, match="complete"):
+        build_run_command(claimed, cell, config)
+
+    # Tampered cell (seed/arm) vs deterministic re-expansion: refused.
+    tampered = copy.deepcopy(plan)
+    for entry in tampered["cells"]:
+        if entry["cell_id"] == cell:
+            entry["seed"] = 17
+    with pytest.raises(BenchError, match="re-expansion"):
+        build_run_command(tampered, cell, config)
+
+    # Confirmatory raw dict with a gated arm and no evidence: refused
+    # even though the dict asserts gate_passed and complete.
+    conf = write_plan(
+        default_protocol(arm_ids=("M0", "M2", "M3")),
+        tmp_path / "conf_raw.json",
+    )
+    forged = copy.deepcopy(conf)
+    forged["complete"] = True
+    with pytest.raises(BenchError, match="complete"):
+        build_run_command(
+            forged, _cell_by_arm(conf, "M3", "disabled"), _config(env_paths)
         )

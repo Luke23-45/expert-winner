@@ -56,7 +56,6 @@ def _config(env_paths, **overrides):
         device_ids="0,1",
         data_train_prefix=env_paths["data_train"],
         data_valid_prefix=env_paths["data_valid"],
-        data_test_prefix=env_paths["data_test"],
         tokenizer_dir=env_paths["tokenizer_dir"],
         sitecustomize_dir=env_paths["sitecustomize_dir"],
         extra_args=(),
@@ -70,9 +69,9 @@ def _config(env_paths, **overrides):
 def _complete_plan(tmp_path):
     protocol = dataclasses.replace(
         default_protocol(
-            seeds=(1,),
+            # Exact confirmatory freeze (frozen seeds + all capacities):
+            # a subset plan is never complete.
             arm_ids=("M0", "M2", "M3"),
-            capacity_names=("disabled", "stress_075"),
             token_budget=4096,
             data_manifest_sha256="a" * 64,
             seed_provenance="power-calculated",

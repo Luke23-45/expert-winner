@@ -126,8 +126,21 @@ def test_run_preflight_complete_plan_off_box(monkeypatch):
     # Complete plan, no megatron root, no prefixes: plan_ready PASS, the
     # box-dependent checks SKIP loudly. Gate allows skips only explicitly.
     monkeypatch.setitem(sys.modules, "torch", _torch_stub(available=False))
+    from moe_bench.bench.protocol import default_protocol
+
+    protocol = default_protocol(
+        token_budget=4096,
+        data_manifest_sha256="a" * 64,
+        seed_provenance="power-calculated",
+    )
+    assert protocol.complete is True
     results = run_preflight(
-        plan={"complete": True}, megatron_root=None,
+        plan={
+            "protocol": protocol.to_dict(),
+            "complete": True,
+            "plan_kind": "confirmatory",
+        },
+        megatron_root=None,
         require_complete_plan=True,
     )
     by_name = {r.name: r for r in results}

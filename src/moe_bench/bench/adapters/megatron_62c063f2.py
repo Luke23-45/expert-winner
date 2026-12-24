@@ -20,7 +20,18 @@ megatron_feedback/``), which this module deliberately does not import:
 * the arm configuration is a typed, validated dataclass parsed from the
   environment (``MOE_BENCH_*``), not loose string reads;
 * the checkout guard chains the patch verifier and the Gate-1 source audit
-  before any hook is installed.
+  before any hook is installed;
+* layer identity is normalized here, at the adapter boundary: the pinned
+  Megatron ``layer_number`` is 1-indexed (transformer_layer.py states it
+  explicitly; routers receive it via ``set_layer_number``), while bench
+  telemetry/analysis/metrics ``layer_id`` is 0-indexed
+  (``0..moe_layers-1``). The adapter emits ``layer_number - 1`` and
+  fail-closes on a missing/non-integer/<1 ``layer_number`` rather than
+  defaulting to layer 0 (which would silently merge layers);
+* every row records ``capacity_rows`` (schema v3): token rows per router
+  call, in call order, including padding — the exact basis of the
+  pinned per-call capacity formula, accumulated alongside the capacity
+  counts themselves.
 
 Megatron's router and training-finalization internals are not a stable
 plugin API. This module targets exactly one commit; a different revision
@@ -36,9 +47,10 @@ import logging
 import math
 import os
 import weakref
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 import torch
 
@@ -48,6 +60,25 @@ from moe_bench.bench.controllers.id_balancing import update_id_bias
 from moe_bench.bench.controllers.quantile_balancing import (
     estimate_qb_bias,
     routing_scores_and_histogram,
+)
+from moe_bench.bench.pairing import (
+    PAIRING_FILENAME_PREFIX,
+    hash_first_batch,
+    hash_initial_weights,
+    pairing_record,
+    write_pairing_record,
+)
+from moe_bench.bench.protocol import (
+    AUX_LOSS_COEFF,
+    BIAS_UPDATE_RATE,
+    DEV_SEED,
+    ID_DERIVATIVE_GAIN,
+    ID_INTEGRAL_GAIN,
+    PLAN_KIND_CONFIRMATORY,
+    PLAN_KIND_DEV,
+    PLAN_KINDS,
+    QB_HISTOGRAM_BINS,
+    SCORE_SPACE,
 )
 from moe_bench.bench.telemetry import (
     RoutingTelemetryWriter,
@@ -61,7 +92,12 @@ logger = logging.getLogger(__name__)
 
 ARMS = ("requested", "admitted", "none", "aux_loss", "qb", "id_requested")
 CONTROLLER_ARMS = ("requested", "admitted", "qb", "id_requested")
-REQUEST_CAPTURE_ARMS = ("requested", "qb", "id_requested")
+# Requested counts are captured for MEASUREMENT on every arm (Step 1:
+# balance metrics are computed on requested counts for all arms). This
+# does not change any controller's input signal: M2 still updates from
+# admitted counts only; the recorded requested vector is never fed back.
+REQUEST_CAPTURE_ARMS = ARMS
+CONTROLLER_INPUT_ARMS = ("requested", "qb", "id_requested")
 SCOPES = ("global", "local")
 
 _ACTIVE_ROUTER: contextvars.ContextVar[tuple[Any, torch.Tensor | None] | None] = (
@@ -83,15 +119,16 @@ class AdapterConfig:
     qb_histogram_bins: int | None = None
     id_integral_gain: float | None = None
     id_derivative_gain: float | None = None
+    plan_kind: str = PLAN_KIND_CONFIRMATORY
+    aux_loss_coeff: float | None = None
 
     @property
     def capture_requested(self) -> bool:
         """Whether pre-drop assignment counts are retained for this arm.
 
-        The admitted arm consumes Megatron's existing post-drop counter and
-        deliberately does NOT compute extra pre-drop counts. QB separately
-        needs its score-margin histogram for control, and also retains request
-        counts for outcome telemetry; M6-R uses request counts as its input.
+        Measurement capture for every arm; controller input is decided
+        separately (CONTROLLER_INPUT_ARMS). M2's update still consumes
+        admitted counts only.
         """
         return self.arm in REQUEST_CAPTURE_ARMS
 
@@ -110,25 +147,69 @@ class AdapterConfig:
             )
         if type(self.seed) is not int or self.seed < 0:
             raise BenchError("seed must be a nonnegative integer.")
+        if self.plan_kind not in PLAN_KINDS:
+            raise BenchError(
+                f"plan_kind must be one of {PLAN_KINDS}, got {self.plan_kind!r}."
+            )
+        if self.plan_kind == PLAN_KIND_CONFIRMATORY and self.seed == DEV_SEED:
+            raise BenchError(
+                f"seed {DEV_SEED} is reserved for development; refusing to "
+                "run it under a confirmatory plan."
+            )
+        if self.plan_kind == PLAN_KIND_DEV and self.seed != DEV_SEED:
+            raise BenchError(
+                f"a dev plan uses seed {DEV_SEED} only; got seed {self.seed}."
+            )
+        if self.arm == "aux_loss":
+            if self.aux_loss_coeff != AUX_LOSS_COEFF or type(
+                self.aux_loss_coeff
+            ) is bool:
+                raise BenchError(
+                    f"M1 aux_loss requires the frozen coeff {AUX_LOSS_COEFF} "
+                    f"(MOE_BENCH_AUX_LOSS_COEFF); got {self.aux_loss_coeff!r}. "
+                    "Without it M1 would be an unlabeled copy of M0."
+                )
+        elif self.aux_loss_coeff is not None:
+            raise BenchError(
+                "MOE_BENCH_AUX_LOSS_COEFF is only valid for the aux_loss arm."
+            )
         if not self.run_id:
             raise BenchError("run_id must be a non-empty string.")
-        if self.arm == "qb" and (
-            type(self.qb_histogram_bins) is not int or self.qb_histogram_bins < 1
-        ):
-            raise BenchError("QB requires a positive histogram-bin count.")
-        if self.arm == "id_requested":
-            gains = (self.id_integral_gain, self.id_derivative_gain)
-            if any(gain is None for gain in gains):
-                raise BenchError("M6-R requires both gains to be frozen in the plan.")
-            if any(
-                type(gain) not in (int, float)
-                or not math.isfinite(gain)
-                or gain < 0
-                for gain in gains
+        # Frozen method constants (Step 3): the adapter refuses any
+        # other values, and stray gain/bin settings on other arms are
+        # rejected rather than silently ignored.
+        if self.arm == "qb":
+            if (
+                type(self.qb_histogram_bins) is not int
+                or self.qb_histogram_bins != QB_HISTOGRAM_BINS
             ):
-                raise BenchError("M6-R gains must be finite and nonnegative.")
-            if self.id_integral_gain == 0 and self.id_derivative_gain == 0:
-                raise BenchError("At least one M6-R gain must be positive.")
+                raise BenchError(
+                    f"QB histogram bins are frozen at {QB_HISTOGRAM_BINS} "
+                    f"(MOE_BENCH_QB_HISTOGRAM_BINS); got "
+                    f"{self.qb_histogram_bins!r}."
+                )
+        elif self.qb_histogram_bins is not None:
+            raise BenchError(
+                "MOE_BENCH_QB_HISTOGRAM_BINS is only valid for the qb arm."
+            )
+        if self.arm == "id_requested":
+            if (
+                type(self.id_integral_gain) is not float
+                or self.id_integral_gain != ID_INTEGRAL_GAIN
+                or type(self.id_derivative_gain) is not float
+                or self.id_derivative_gain != ID_DERIVATIVE_GAIN
+            ):
+                raise BenchError(
+                    f"M6-R gains are frozen at Ki={ID_INTEGRAL_GAIN}, "
+                    f"Kd={ID_DERIVATIVE_GAIN} (sigmoid score space); got "
+                    f"Ki={self.id_integral_gain!r}, "
+                    f"Kd={self.id_derivative_gain!r}."
+                )
+        elif self.id_integral_gain is not None or self.id_derivative_gain is not None:
+            raise BenchError(
+                "MOE_BENCH_ID_INTEGRAL_GAIN/MOE_BENCH_ID_DERIVATIVE_GAIN "
+                "are only valid for the id_requested arm."
+            )
 
 
 def config_from_env(env: Mapping[str, str] | None = None) -> AdapterConfig:
@@ -179,9 +260,80 @@ def config_from_env(env: Mapping[str, str] | None = None) -> AdapterConfig:
         qb_histogram_bins=qb_bins,
         id_integral_gain=optional_float("MOE_BENCH_ID_INTEGRAL_GAIN"),
         id_derivative_gain=optional_float("MOE_BENCH_ID_DERIVATIVE_GAIN"),
+        plan_kind=env.get("MOE_BENCH_PLAN_KIND", PLAN_KIND_CONFIRMATORY),
+        aux_loss_coeff=optional_float("MOE_BENCH_AUX_LOSS_COEFF"),
     )
     config.validate()
     return config
+
+
+def validate_actual_router_config(config_obj: Any, arm: str) -> None:
+    """Check the ACTUAL Megatron config, not just the adapter env.
+
+    Every arm must run ``moe_router_score_function == "sigmoid"`` (the
+    frozen score space) and the pinned ``moe_aux_loss_coeff``: exactly
+    ``AUX_LOSS_COEFF`` for the aux_loss arm, exactly 0.0 for every other
+    arm (no aux loss may leak into a non-M1 arm through a manual launch
+    flag). The pinned field is ``Union[float, List[float]]``; a list is
+    accepted only when every entry equals the required value. Missing
+    attributes fail closed.
+
+    ``moe_router_bias_update_rate`` is likewise arm-bound: exactly
+    ``BIAS_UPDATE_RATE`` (0.001) for the signed-bias arms
+    (requested/admitted, whose update consumes it), and exactly 0.0
+    (native update disabled) for measurement-only none/aux_loss and
+    for qb/id_requested, whose bias the adapter updates itself. The
+    pinned default is 1e-3, so the builder emits 0.0 explicitly for
+    the disabled arms; anything else means a manual flag drifted the
+    arm's update semantics.
+    """
+    score_function = getattr(config_obj, "moe_router_score_function", None)
+    if score_function != SCORE_SPACE:
+        raise RuntimeError(
+            f"arm {arm!r} requires moe_router_score_function "
+            f"{SCORE_SPACE!r} on the actual Megatron config, got "
+            f"{score_function!r}."
+        )
+    if not hasattr(config_obj, "moe_aux_loss_coeff"):
+        raise RuntimeError(
+            "actual Megatron config has no moe_aux_loss_coeff field; "
+            "the pinned revision defines it — refusing to guess."
+        )
+    coeff = config_obj.moe_aux_loss_coeff
+    values = list(coeff) if isinstance(coeff, (list, tuple)) else [coeff]
+    expected = AUX_LOSS_COEFF if arm == "aux_loss" else 0.0
+    if not values or any(
+        type(value) not in (int, float)
+        or isinstance(value, bool)
+        or not math.isfinite(value)
+        or float(value) != expected
+        for value in values
+    ):
+        raise RuntimeError(
+            f"arm {arm!r} requires moe_aux_loss_coeff == {expected} on "
+            f"the actual Megatron config, got {coeff!r}."
+        )
+    if arm not in ARMS:
+        raise RuntimeError(f"unknown arm {arm!r}; expected one of {ARMS}.")
+    if not hasattr(config_obj, "moe_router_bias_update_rate"):
+        raise RuntimeError(
+            "actual Megatron config has no moe_router_bias_update_rate "
+            "field; the pinned revision defines it — refusing to guess."
+        )
+    rate = config_obj.moe_router_bias_update_rate
+    expected_rate = (
+        BIAS_UPDATE_RATE if arm in ("requested", "admitted") else 0.0
+    )
+    if (
+        type(rate) not in (int, float)
+        or isinstance(rate, bool)
+        or not math.isfinite(rate)
+        or float(rate) != expected_rate
+    ):
+        raise RuntimeError(
+            f"arm {arm!r} requires moe_router_bias_update_rate == "
+            f"{expected_rate} on the actual Megatron config, got {rate!r}."
+        )
 
 
 def assert_no_drop_identity(requested, admitted) -> None:
@@ -242,6 +394,67 @@ _CONFIG: AdapterConfig | None = None
 _UPDATE_COUNTER = {"step": 0}
 _PENDING_RECORDS: list[dict[str, Any]] = []
 _IN_OPTIMIZER_STEP = False
+# D8 pairing capture: first-batch hash at the first training router call,
+# initial-weight checksum at the first finalize boundary (parameters are
+# still initial there; the optimizer has not stepped).
+_FIRST_BATCH_HASH: str | None = None
+_PAIRING_WRITTEN = False
+
+
+def _collect_named_parameters(model: Any, get_wrapped: Any) -> dict[str, Any]:
+    """Named parameters across model chunks (buffers excluded on purpose).
+
+    Arm-specific buffers (M6 previous-error, M4 histogram) legitimately
+    differ in presence across arms; the parameter set must not. Tied
+    weights (same tensor object under two names) are hashed once.
+    """
+    chunks = model if isinstance(model, (list, tuple)) else [model]
+    named: dict[str, Any] = {}
+    seen_ids: set[int] = set()
+    for index, chunk in enumerate(chunks):
+        try:
+            pairs = get_wrapped(chunk, "named_parameters")()
+        except Exception:
+            pairs = chunk.named_parameters()
+        for name, param in pairs:
+            if id(param) in seen_ids:
+                continue
+            seen_ids.add(id(param))
+            named[f"chunk{index}.{name}"] = param
+    if not named:
+        raise RuntimeError(
+            "pairing capture found no named parameters; cannot checksum "
+            "initial weights."
+        )
+    return named
+
+
+def _write_pairing_record(model: Any, get_wrapped: Any) -> None:
+    """Write this rank's D8 pairing record once, at first finalize."""
+    global _PAIRING_WRITTEN
+    if _PAIRING_WRITTEN:
+        return
+    if _FIRST_BATCH_HASH is None:
+        raise RuntimeError(
+            "finalize reached before any training router call; first-batch "
+            "pairing hash was never captured."
+        )
+    config = _config()
+    rank = int(os.environ.get("RANK", "0"))
+    record = pairing_record(
+        run_id=config.run_id,
+        seed=config.seed,
+        rank=rank,
+        first_batch_hash=_FIRST_BATCH_HASH,
+        initial_weight_checksum=hash_initial_weights(
+            _collect_named_parameters(model, get_wrapped)
+        ),
+    )
+    path = config.telemetry_dir / f"{PAIRING_FILENAME_PREFIX}{rank:05d}.json"
+    # Write-once: an identical record on resume is accepted, a differing
+    # one raises instead of erasing the divergence evidence.
+    write_pairing_record(path, record)
+    _PAIRING_WRITTEN = True
 
 
 def _config() -> AdapterConfig:
@@ -266,6 +479,29 @@ def _get_writer(module: Any) -> RoutingTelemetryWriter:
     return _WRITER
 
 
+def layer_id_from_module(module: Any) -> int:
+    """0-indexed bench ``layer_id`` from Megatron's 1-indexed layer_number.
+
+    The pinned revision numbers transformer layers from 1
+    (``layer_number: int = 1``; "layer_number is 1-indexed, so we need
+    to subtract 1" in transformer_layer.py) and propagates that value
+    to each router via ``set_layer_number``; a router that was never
+    assigned carries ``layer_number = None``. Analysis/metrics bind
+    ``layer_id`` to ``0..moe_layers-1``, so the normalization happens
+    exactly here. Anything else (missing, bool, float, < 1) fail-closes:
+    defaulting to 0 would merge distinct layers into one telemetry
+    identity and corrupt every per-layer metric.
+    """
+    layer_number = getattr(module, "layer_number", None)
+    if type(layer_number) is not int or layer_number < 1:
+        raise BenchError(
+            "router layer_number must be a 1-indexed positive integer "
+            f"(pinned Megatron semantics); got {layer_number!r}. "
+            "Refusing to guess a 0-indexed layer_id."
+        )
+    return layer_number - 1
+
+
 def _build_record(
     module: Any,
     step: int,
@@ -275,6 +511,7 @@ def _build_record(
     bias_before: torch.Tensor,
     bias_after: torch.Tensor,
     batch_tokens: int,
+    capacity_rows: Sequence[int],
     controller_metrics: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build one schema-validated rank-local row; no telemetry collective."""
@@ -283,30 +520,28 @@ def _build_record(
         None if requested is None else [int(v) for v in requested.detach().cpu().tolist()]
     )
     admitted_rows = [int(v) for v in admitted.detach().to(torch.int64).cpu().tolist()]
-    capacity_rows = (
+    capacity_counts = (
         None
         if capacity is None
         else [int(v) for v in capacity.detach().to(torch.int64).cpu().tolist()]
     )
-    layer = getattr(module, "layer_number", None)
-    if layer is None:
-        layer = 0
     return make_record(
         run_id=config.run_id,
         seed=config.seed,
         arm=config.arm,
         step=step,
-        layer_id=int(layer),
+        layer_id=layer_id_from_module(module),
         scope=config.scope,
         controller_input={
             "qb": "score_margin",
             "id_requested": "integral_derivative",
         }.get(config.arm, config.arm),
         batch_tokens=batch_tokens,
+        capacity_rows=list(capacity_rows),
         top_k=int(module.topk),
         requested=requested_rows,
         admitted=admitted_rows,
-        capacity=capacity_rows,
+        capacity=capacity_counts,
         bias_before=[float(v) for v in bias_before.detach().cpu().tolist()],
         bias_after=[float(v) for v in bias_after.detach().cpu().tolist()],
         controller_metrics=controller_metrics,
@@ -408,6 +643,14 @@ def _wrap_optimizer_classes(optimizer_module: Any) -> None:
 
 
 def collect_router_modules(model: list, get_wrapped: Any) -> list:
+    """Routers owning telemetry/controller state.
+
+    The expert_bias filter is why M0/M1 keep zero-init bias enabled: with
+    bias off the pinned router provisions no expert_bias /
+    local_tokens_per_expert, this returns no modules, and the update
+    hook stages no telemetry rows at all (see launch_builder's
+    EXPERT_BIAS_ARMS decision record).
+    """
     result = []
     for chunk in model:
         for module in get_wrapped(chunk, "modules")():
@@ -422,11 +665,13 @@ def collect_router_modules(model: list, get_wrapped: Any) -> list:
 
 def install() -> None:
     """Install the guarded hooks; called once per torchrun worker process."""
-    global _INSTALLED, _CONFIG
+    global _INSTALLED, _CONFIG, _FIRST_BATCH_HASH, _PAIRING_WRITTEN
     if _INSTALLED or os.environ.get("MOE_BENCH_EXPERIMENT") != "1":
         return
     config = config_from_env()
     _CONFIG = config
+    _FIRST_BATCH_HASH = None
+    _PAIRING_WRITTEN = False
     root = Path(os.environ["MEGATRON_ROOT"]).resolve()
 
     # Fail-closed guards, in order: source identity, patch state, Gate-1
@@ -467,10 +712,28 @@ def install() -> None:
         config_obj = kwargs.get("config", args[0] if args else None)
         if config_obj is None:
             raise RuntimeError("pinned TopKRouter constructor did not receive its config.")
-        if config.arm in CONTROLLER_ARMS:
-            config_obj.moe_router_enable_expert_bias = True
-            if config.arm in ("qb", "id_requested"):
-                config_obj.moe_router_load_balancing_type = "none"
+        # Actual-config contract before any adapter mutation of it.
+        validate_actual_router_config(config_obj, config.arm)
+        # Every arm carries zero-init bias state. For M0/M1 it is
+        # measurement-only (never updated; update hook raises if it is
+        # ever nonzero) and is required for telemetry: without it the
+        # router provisions no expert_bias/local_tokens_per_expert and
+        # no telemetry rows are staged. Adding exact zeros to sigmoid
+        # scores cannot change selection or mixture weights.
+        config_obj.moe_router_enable_expert_bias = True
+        if config.arm in ("qb", "id_requested"):
+            config_obj.moe_router_load_balancing_type = "none"
+        # Fail closed on load-balancing-type drift: M1 must actually run
+        # the pinned aux loss, every other arm must run none (the
+        # builder emits exactly this; a manual launch that disagrees
+        # would silently relabel an arm).
+        expected_type = "aux_loss" if config.arm == "aux_loss" else "none"
+        if config_obj.moe_router_load_balancing_type != expected_type:
+            raise RuntimeError(
+                f"arm {config.arm!r} requires moe_router_load_balancing_type "
+                f"{expected_type!r}, got "
+                f"{config_obj.moe_router_load_balancing_type!r}."
+            )
         # Preserve the caller's original argument form. Passing ``config_obj``
         # again positionally would duplicate it when construction used
         # ``config=...``.
@@ -570,8 +833,25 @@ def install() -> None:
         return original_topk_routing(*args, **kwargs)
 
     def routing_with_context(self, logits, padding_mask=None, *args, **kwargs):
+        global _FIRST_BATCH_HASH
         if config.arm in ("qb", "id_requested") and self.is_hash_layer:
             raise RuntimeError(f"{config.arm} controller does not support hash-routed layers.")
+        if (
+            _FIRST_BATCH_HASH is None
+            and self.training
+            and torch.is_grad_enabled()
+        ):
+            # D8 first-batch capture: first training microbatch's router
+            # logits, before any controller update (bias is zero in
+            # every arm here, aux loss has not touched the forward).
+            mask = (
+                torch.zeros(0, dtype=torch.bool)
+                if padding_mask is None
+                else padding_mask.detach().reshape(-1).bool()
+            )
+            _FIRST_BATCH_HASH = hash_first_batch(
+                {"router_logits": logits.detach(), "padding_mask": mask}
+            )
         token = _ACTIVE_ROUTER.set((self, padding_mask))
         try:
             return original_routing(self, logits, padding_mask, *args, **kwargs)
@@ -603,6 +883,13 @@ def install() -> None:
                     getattr(module, "_mb_batch_tokens", 0)
                     + _valid_token_count(padding_mask, routing_probs.shape[0])
                 )
+                # Capacity basis: rows presented to THIS drop call,
+                # padding included (get_capacity above consumed exactly
+                # routing_probs.shape[0] * topk), in call order.
+                basis = getattr(module, "_mb_capacity_rows", None)
+                if basis is None:
+                    basis = module._mb_capacity_rows = []
+                basis.append(int(routing_probs.shape[0]))
             if config.capture_requested:
                 _accumulate(
                     module,
@@ -612,6 +899,28 @@ def install() -> None:
         return original_drop(routing_probs, routing_map, *args, **kwargs)
 
     def apply_bias_with_no_drop_capture(self, routing_map, padding_mask=None):
+        # Step 4 eval guard: an eval/no-grad forward must not pollute
+        # training telemetry or controller state. Capture hooks below
+        # already require training+grad; the framework-owned
+        # local_tokens_per_expert accumulator is snapshot-restored
+        # here so even if the pinned _apply_expert_bias accumulates
+        # under eval, the admitted counts the next training update
+        # reads are exactly the training counts. Bias itself is only
+        # mutated by update_router_bias, which collects training
+        # modules only.
+        if not (self.training and torch.is_grad_enabled()):
+            admitted_before = (
+                None
+                if getattr(self, "local_tokens_per_expert", None) is None
+                else self.local_tokens_per_expert.detach().clone()
+            )
+            try:
+                return original_apply_expert_bias(
+                    self, routing_map, padding_mask
+                )
+            finally:
+                if admitted_before is not None:
+                    self.local_tokens_per_expert.copy_(admitted_before)
         _MODULES.add(self)
         if self.config.moe_pad_expert_input_to_capacity:
             raise RuntimeError(
@@ -628,7 +937,6 @@ def install() -> None:
             self.training
             and torch.is_grad_enabled()
             and self.config.moe_expert_capacity_factor is None
-            and config.arm in CONTROLLER_ARMS
         ):
             # With dropping disabled, the framework's post-drop map is also
             # the request map. Only requested-input methods retain that vector.
@@ -638,6 +946,13 @@ def install() -> None:
                 getattr(self, "_mb_batch_tokens", 0)
                 + _valid_token_count(padding_mask, routing_map.shape[0])
             )
+            # Same basis recording as the drop path: rows per router
+            # call including padding, so disabled cells carry the same
+            # call structure evidence as capacity cells.
+            basis = getattr(self, "_mb_capacity_rows", None)
+            if basis is None:
+                basis = self._mb_capacity_rows = []
+            basis.append(int(routing_map.shape[0]))
         return original_apply_expert_bias(self, routing_map, padding_mask)
 
     RouterClass.__init__ = router_init_with_controller_state
@@ -645,181 +960,217 @@ def install() -> None:
     RouterClass._apply_expert_bias = apply_bias_with_no_drop_capture
     if config.arm == "qb":
         router_module.topk_routing_with_score_function = topk_routing_with_qb
-    if config.arm in CONTROLLER_ARMS:
-        # The drop-capture hook owns the per-microbatch accumulators; it is
-        # installed only for controller arms so non-controller runs cannot
-        # accumulate unbounded pending state.
-        router_module.apply_router_token_dropping = drop_with_request_capture
+    # Measurement capture for every arm; accumulators are consumed and
+    # reset by the update hook each optimizer step for every arm.
+    router_module.apply_router_token_dropping = drop_with_request_capture
     RouterClass._moe_bench_adapter_installed = True
 
-    if config.arm in CONTROLLER_ARMS:
+    # Update/telemetry hook for every arm (measurement-only arms record
+    # rows with unchanged zero bias).
 
-        def update_router_bias(model, config_obj, tp_dp_cp_group=None):
-            if _PENDING_RECORDS:
-                raise RuntimeError(
-                    "previous router update was never resolved by optimizer.step(); "
-                    "cannot stage a second update."
-                )
-            modules = collect_router_modules(model, get_attr_wrapped_model)
-            if not modules:
-                return
-            _UPDATE_COUNTER["step"] += 1
-            step = _UPDATE_COUNTER["step"]
-            requested_list = [getattr(m, "_mb_requested_counts", None) for m in modules]
-            if config.capture_requested and any(
-                value is None for value in requested_list
-            ):
-                raise RuntimeError(
-                    "requested-input controller is missing a pre-drop count "
-                    "vector; the drop-capture hook did not fire for every layer."
-                )
-            admitted = torch.stack(
-                [m.local_tokens_per_expert.detach().to(torch.int64) for m in modules]
+    def update_router_bias(model, config_obj, tp_dp_cp_group=None):
+        if _PENDING_RECORDS:
+            raise RuntimeError(
+                "previous router update was never resolved by optimizer.step(); "
+                "cannot stage a second update."
             )
-            capacity_list = [getattr(m, "_mb_capacity_counts", None) for m in modules]
-            batch_tokens_list = [getattr(m, "_mb_batch_tokens", 0) for m in modules]
-            if config.capture_requested:
-                for index, module in enumerate(modules):
-                    if module.config.moe_expert_capacity_factor is None:
-                        # Dropping is disabled: H4 identity, enforced here.
-                        assert_no_drop_identity(
-                            requested_list[index].cpu(), admitted[index].cpu()
-                        )
-            controller_input = (
-                torch.stack([value for value in requested_list])
-                if config.capture_requested
-                else admitted
+        modules = collect_router_modules(model, get_attr_wrapped_model)
+        if not modules:
+            return
+        # D8 pairing record at the first finalize boundary: parameters
+        # are still at initial values (optimizer has not stepped).
+        _write_pairing_record(model, get_attr_wrapped_model)
+        _UPDATE_COUNTER["step"] += 1
+        step = _UPDATE_COUNTER["step"]
+        requested_list = [getattr(m, "_mb_requested_counts", None) for m in modules]
+        if config.capture_requested and any(
+            value is None for value in requested_list
+        ):
+            raise RuntimeError(
+                "requested-input controller is missing a pre-drop count "
+                "vector; the drop-capture hook did not fire for every layer."
             )
-            bias_before = torch.stack(
-                [m.expert_bias.detach().clone() for m in modules]
+        admitted = torch.stack(
+            [m.local_tokens_per_expert.detach().to(torch.int64) for m in modules]
+        )
+        capacity_list = [getattr(m, "_mb_capacity_counts", None) for m in modules]
+        batch_tokens_list = [getattr(m, "_mb_batch_tokens", 0) for m in modules]
+        capacity_rows_list = [
+            getattr(m, "_mb_capacity_rows", None) for m in modules
+        ]
+        if any(not basis for basis in capacity_rows_list):
+            raise RuntimeError(
+                "a router layer recorded no capacity_rows basis this "
+                "step; the drop/no-drop capture hook did not fire for "
+                "every layer, so the exact capacity identity would be "
+                "unverifiable."
             )
-            group = tp_dp_cp_group
-            if group is None:
-                from megatron.core import parallel_state
-
-                group = parallel_state.get_tensor_and_data_parallel_group(
-                    with_context_parallel=True
-                )
-
-            distributed = torch.distributed.is_available() and torch.distributed.is_initialized()
-            controller_metrics: list[dict[str, Any] | None] = [None] * len(modules)
-            if config.arm == "qb":
-                histograms = torch.stack([m._moe_bench_qb_histogram for m in modules])
-                token_counts = torch.stack([m._moe_bench_qb_token_count for m in modules])
-                if distributed:
-                    torch.distributed.all_reduce(histograms, group=group)
-                    torch.distributed.all_reduce(token_counts, group=group)
-                updated = torch.empty_like(bias_before)
-                for index, module in enumerate(modules):
-                    estimate = estimate_qb_bias(
-                        histograms[index],
-                        token_counts[index],
-                        bias_before[index],
-                        top_k=module.topk,
+        if config.capture_requested:
+            for index, module in enumerate(modules):
+                if module.config.moe_expert_capacity_factor is None:
+                    # Dropping is disabled: H4 identity, enforced here.
+                    assert_no_drop_identity(
+                        requested_list[index].cpu(), admitted[index].cpu()
                     )
-                    updated[index].copy_(estimate.bias)
-                    controller_metrics[index] = {
-                        "controller": "kimi_qb",
-                        "aggregation_scope": "global_batch",
-                        "reduction_group": "tp_dp_cp",
-                        "count_semantics": "tp_dp_cp_group_total",
-                        "sequence_parallel": bool(
-                            getattr(module.config, "sequence_parallel", False)
-                        ),
-                        "estimator": "pooled_histogram",
-                        "histogram_bins": config.qb_histogram_bins,
-                        "global_valid_tokens": int(token_counts[index].item()),
-                        "target_load": float(estimate.target_load.item()),
-                        "histogram_lower_bound": float(estimate.lower_bound.item()),
-                        "histogram_bin_width": float(estimate.bin_width.item()),
-                        "selected_bin": [int(v) for v in estimate.selected_bin.cpu().tolist()],
-                        "count_before_bin": [int(v) for v in estimate.count_before_bin.cpu().tolist()],
-                        "selected_bin_count": [int(v) for v in estimate.selected_bin_count.cpu().tolist()],
-                    }
-            elif config.arm == "id_requested":
+        controller_input = (
+            torch.stack([value for value in requested_list])
+            if config.arm in CONTROLLER_INPUT_ARMS
+            else admitted
+        )
+        bias_before = torch.stack(
+            [m.expert_bias.detach().clone() for m in modules]
+        )
+        group = tp_dp_cp_group
+        if group is None:
+            from megatron.core import parallel_state
+
+            group = parallel_state.get_tensor_and_data_parallel_group(
+                with_context_parallel=True
+            )
+
+        distributed = torch.distributed.is_available() and torch.distributed.is_initialized()
+        controller_metrics: list[dict[str, Any] | None] = [None] * len(modules)
+        if config.arm == "qb":
+            histograms = torch.stack([m._moe_bench_qb_histogram for m in modules])
+            token_counts = torch.stack([m._moe_bench_qb_token_count for m in modules])
+            if distributed:
+                torch.distributed.all_reduce(histograms, group=group)
+                torch.distributed.all_reduce(token_counts, group=group)
+            updated = torch.empty_like(bias_before)
+            for index, module in enumerate(modules):
+                estimate = estimate_qb_bias(
+                    histograms[index],
+                    token_counts[index],
+                    bias_before[index],
+                    top_k=module.topk,
+                )
+                updated[index].copy_(estimate.bias)
+                controller_metrics[index] = {
+                    "controller": "kimi_qb",
+                    "score_space": "sigmoid",
+                    "bias_space": "sigmoid_score_plus_bias_selection_only",
+                    "mixture_weights": "unbiased_sigmoid_scores",
+                    "aggregation_scope": "global_batch",
+                    "histogram_scope": "pooled_global_batch_tp_dp_cp",
+                    "histogram_bounds": (
+                        "current_bias_min_minus_1_to_current_bias_max_plus_1"
+                    ),
+                    "reduction_group": "tp_dp_cp",
+                    "count_semantics": "tp_dp_cp_group_total",
+                    "sequence_parallel": bool(
+                        getattr(module.config, "sequence_parallel", False)
+                    ),
+                    "estimator": "pooled_histogram",
+                    "histogram_bins": config.qb_histogram_bins,
+                    "global_valid_tokens": int(token_counts[index].item()),
+                    "target_load": float(estimate.target_load.item()),
+                    "histogram_lower_bound": float(estimate.lower_bound.item()),
+                    "histogram_bin_width": float(estimate.bin_width.item()),
+                    "selected_bin": [int(v) for v in estimate.selected_bin.cpu().tolist()],
+                    "count_before_bin": [
+                        int(v) for v in estimate.count_before_bin.cpu().tolist()
+                    ],
+                    "selected_bin_count": [
+                        int(v) for v in estimate.selected_bin_count.cpu().tolist()
+                    ],
+                }
+        elif config.arm == "id_requested":
+            selected = controller_input.clone()
+            if distributed:
+                torch.distributed.all_reduce(selected, group=group)
+            updated = torch.empty_like(bias_before)
+            for index, module in enumerate(modules):
+                result = update_id_bias(
+                    selected[index],
+                    bias_before[index],
+                    module._moe_bench_id_previous_error,
+                    integral_gain=config.id_integral_gain,
+                    derivative_gain=config.id_derivative_gain,
+                )
+                updated[index].copy_(result.bias)
+                if result.update_applied:
+                    module._moe_bench_id_previous_error.copy_(result.error)
+                controller_metrics[index] = {
+                    "controller": "id_balancing_requested",
+                    "input_signal": "requested",
+                    "reduction_group": "tp_dp_cp",
+                    "count_semantics": "tp_dp_cp_group_total",
+                    "sequence_parallel": bool(
+                        getattr(module.config, "sequence_parallel", False)
+                    ),
+                    "target_load": float(result.target_load.item()),
+                    "normalized_error": (
+                        None
+                        if result.error is None
+                        else [float(v) for v in result.error.cpu().tolist()]
+                    ),
+                    "delta_error": [float(v) for v in result.delta_error.cpu().tolist()],
+                    "derivative_gate": [bool(v) for v in result.derivative_gate.cpu().tolist()],
+                    "integral_gain": config.id_integral_gain,
+                    "derivative_gain": config.id_derivative_gain,
+                    "update_applied": result.update_applied,
+                }
+        elif config.arm in ("none", "aux_loss"):
+            # Measurement-only arms: bias stays at its zero init, and a
+            # nonzero bias (e.g. a resumed checkpoint with drifted bias)
+            # would already have modified routing — fail closed.
+            if bool((bias_before != 0).any()):
+                raise RuntimeError(
+                    f"measurement-only arm {config.arm!r} has nonzero "
+                    "expert bias; routing is no longer unmodified and "
+                    "the run is invalid."
+                )
+            updated = bias_before.clone()
+        else:
+            if config.scope == "global":
                 selected = controller_input.clone()
                 if distributed:
                     torch.distributed.all_reduce(selected, group=group)
-                updated = torch.empty_like(bias_before)
-                for index, module in enumerate(modules):
-                    result = update_id_bias(
-                        selected[index],
-                        bias_before[index],
-                        module._moe_bench_id_previous_error,
-                        integral_gain=config.id_integral_gain,
-                        derivative_gain=config.id_derivative_gain,
-                    )
-                    updated[index].copy_(result.bias)
-                    if result.update_applied:
-                        module._moe_bench_id_previous_error.copy_(result.error)
-                    controller_metrics[index] = {
-                        "controller": "id_balancing_requested",
-                        "input_signal": "requested",
-                        "reduction_group": "tp_dp_cp",
-                        "count_semantics": "tp_dp_cp_group_total",
-                        "sequence_parallel": bool(
-                            getattr(module.config, "sequence_parallel", False)
-                        ),
-                        "target_load": float(result.target_load.item()),
-                        "normalized_error": (
-                            None
-                            if result.error is None
-                            else [float(v) for v in result.error.cpu().tolist()]
-                        ),
-                        "delta_error": [float(v) for v in result.delta_error.cpu().tolist()],
-                        "derivative_gate": [bool(v) for v in result.derivative_gate.cpu().tolist()],
-                        "integral_gain": config.id_integral_gain,
-                        "derivative_gain": config.id_derivative_gain,
-                        "update_applied": result.update_applied,
-                    }
+                direction = torch.sign(
+                    selected.sum(dim=-1, keepdim=True)
+                    - selected * selected.shape[-1]
+                )
             else:
-                if config.scope == "global":
-                    selected = controller_input.clone()
-                    if distributed:
-                        torch.distributed.all_reduce(selected, group=group)
-                    direction = torch.sign(
-                        selected.sum(dim=-1, keepdim=True)
-                        - selected * selected.shape[-1]
-                    )
-                else:
-                    # Rank-local error signs, then average the sign actions so
-                    # replicated bias state stays synchronized without sharing
-                    # the raw count vector.
-                    direction = torch.sign(
-                        controller_input.sum(dim=-1, keepdim=True)
-                        - controller_input * controller_input.shape[-1]
-                    ).to(dtype=bias_before.dtype)
-                    if distributed:
-                        torch.distributed.all_reduce(direction, group=group)
-                        direction.div_(torch.distributed.get_world_size(group=group))
+                # Rank-local error signs, then average the sign actions so
+                # replicated bias state stays synchronized without sharing
+                # the raw count vector.
+                direction = torch.sign(
+                    controller_input.sum(dim=-1, keepdim=True)
+                    - controller_input * controller_input.shape[-1]
+                ).to(dtype=bias_before.dtype)
+                if distributed:
+                    torch.distributed.all_reduce(direction, group=group)
+                    direction.div_(torch.distributed.get_world_size(group=group))
 
-                updated = bias_before + direction.to(bias_before.dtype) * (
-                    config_obj.moe_router_bias_update_rate
-                )
-            for index, module in enumerate(modules):
-                module.expert_bias.copy_(updated[index])
-                row = _build_record(
-                    module,
-                    step,
-                    requested_list[index],
-                    admitted[index],
-                    capacity_list[index],
-                    bias_before[index],
-                    updated[index],
-                    int(batch_tokens_list[index]),
-                    controller_metrics[index],
-                )
-                _stage_record(module, row)
-                # Consume the per-global-batch accumulators; the framework
-                # owns local_tokens_per_expert's reset contract.
-                module._mb_requested_counts = None
-                module._mb_capacity_counts = None
-                module._mb_batch_tokens = 0
-                if config.arm == "qb":
-                    module._moe_bench_qb_histogram.zero_()
-                    module._moe_bench_qb_token_count.zero_()
+            updated = bias_before + direction.to(bias_before.dtype) * (
+                config_obj.moe_router_bias_update_rate
+            )
+        for index, module in enumerate(modules):
+            module.expert_bias.copy_(updated[index])
+            row = _build_record(
+                module,
+                step,
+                requested_list[index],
+                admitted[index],
+                capacity_list[index],
+                bias_before[index],
+                updated[index],
+                int(batch_tokens_list[index]),
+                list(capacity_rows_list[index]),
+                controller_metrics[index],
+            )
+            _stage_record(module, row)
+            # Consume the per-global-batch accumulators; the framework
+            # owns local_tokens_per_expert's reset contract.
+            module._mb_requested_counts = None
+            module._mb_capacity_counts = None
+            module._mb_capacity_rows = None
+            module._mb_batch_tokens = 0
+            if config.arm == "qb":
+                module._moe_bench_qb_histogram.zero_()
+                module._moe_bench_qb_token_count.zero_()
 
-        finalize_module._update_router_expert_bias = update_router_bias
+    finalize_module._update_router_expert_bias = update_router_bias
 
     _wrap_optimizer_classes(optimizer_module)
 
@@ -836,10 +1187,12 @@ def install() -> None:
             "scope": config.scope,
             "run_id": config.run_id,
             "seed": config.seed,
+            "plan_kind": config.plan_kind,
             "method_parameters": {
                 "histogram_bins": config.qb_histogram_bins,
                 "integral_gain": config.id_integral_gain,
                 "derivative_gain": config.id_derivative_gain,
+                "aux_loss_coeff": config.aux_loss_coeff,
             },
         }
         config.telemetry_dir.mkdir(parents=True, exist_ok=True)

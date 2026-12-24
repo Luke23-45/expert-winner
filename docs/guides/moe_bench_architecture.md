@@ -40,7 +40,7 @@ src/moe_bench/
 │   ├── launcher.py        #   argv-only subprocess, immutable run dirs, lifecycle
 │   ├── preflight.py       #   gates: torch/CUDA/Megatron pin/exports/plan readiness
 │   ├── analysis.py        #   paired-seed effects, run inventory, Holm, report
-│   ├── launch_builder.py  #   cell → torchrun argv + adapter env (owned/denied flags)
+│   ├── launch_builder.py  #   cell → torchrun argv + adapter env (strict extra-arg allowlist: --lr, --micro-batch-size, --global-batch-size, --log-throughput; all else refused)
 │   └── adapters/          #   one adapter per pinned Megatron revision
 │       ├── megatron_62c063f2.py   # version-guarded requested/admitted hook
 │       ├── patch.py               # the single recorded compatibility patch

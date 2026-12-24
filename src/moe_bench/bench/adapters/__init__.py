@@ -12,10 +12,11 @@ pinned Megatron revision"):
   PYTHONPATH so every worker installs the guarded adapter at interpreter
   start.
 
-Boundary note: telemetry rows are emitted only by the controller arms (M2
-admitted / M3 requested), because the layer×update record is defined at the
-expert-bias update boundary those arms own. The M0/M1 arms run the native
-stack unchanged; their behavior is read from the training logs, and
-mechanism prevalence (H1) is measured by Track A and the controller-arm
-telemetry.
+Boundary note: telemetry rows are emitted for every wired arm (M0-M4, M6)
+at the expert-bias update boundary. M0/M1 carry zero-init expert bias as
+measurement-only state (never updated, adapter raises if nonzero):
+without it the pinned router provisions no bias/count buffers and no
+telemetry rows would be staged, while an exact zero bias cannot change
+Top-K selection or mixture weights. See launch_builder.EXPERT_BIAS_ARMS
+for the full decision record.
 """

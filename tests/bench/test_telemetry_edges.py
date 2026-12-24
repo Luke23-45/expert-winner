@@ -23,7 +23,7 @@ def _valid_row(**overrides):
     row = make_record(
         run_id="r1", seed=17, arm="requested", step=0, layer_id=0,
         scope="global", controller_input="requested",
-        batch_tokens=4, top_k=2,
+        batch_tokens=4, capacity_rows=[4], top_k=2,
         requested=[4, 2, 0, 2], admitted=[4, 2, 0, 2],
         capacity=[4, 4, 4, 4], bias_before=[0.0] * 4, bias_after=[0.0] * 4,
     )
@@ -45,7 +45,7 @@ def test_validate_rejects_wrong_admitted_length():
 
 def test_validate_rejects_wrong_bias_length():
     row = _valid_row(bias_before=[0.0, 0.0])
-    with pytest.raises(BenchError, match="one entry per expert"):
+    with pytest.raises(BenchError, match="must have 4 entries"):
         validate_record(row, experts=4, top_k=2)
 
 
@@ -80,7 +80,7 @@ def test_make_record_zero_batch_tokens():
     row = make_record(
         run_id="r0", seed=17, arm="requested", step=0, layer_id=0,
         scope="global", controller_input="requested",
-        batch_tokens=0, top_k=2,
+        batch_tokens=0, capacity_rows=[0], top_k=2,
         requested=[0, 0], admitted=[0, 0], capacity=[0, 0],
         bias_before=[0.0, 0.0], bias_after=[0.0, 0.0],
     )
@@ -92,7 +92,7 @@ def test_make_record_single_expert():
     row = make_record(
         run_id="r1", seed=17, arm="requested", step=0, layer_id=0,
         scope="global", controller_input="requested",
-        batch_tokens=4, top_k=1,
+        batch_tokens=4, capacity_rows=[4], top_k=1,
         requested=[4], admitted=[4], capacity=[4],
         bias_before=[0.0], bias_after=[0.0],
     )
@@ -101,15 +101,15 @@ def test_make_record_single_expert():
 
 
 def test_make_record_top_k_zero():
-    # top_k=0 with zero counts: K*batch = 0, conservation holds trivially.
-    row = make_record(
-        run_id="r0", seed=17, arm="requested", step=0, layer_id=0,
-        scope="global", controller_input="requested",
-        batch_tokens=4, top_k=0,
-        requested=[0, 0], admitted=[0, 0], capacity=[5, 5],
-        bias_before=[0.0, 0.0], bias_after=[0.0, 0.0],
-    )
-    assert row["dropped_total"] == 0
+    # top_k=0 is invalid run geometry, not a trivially-conserving row.
+    with pytest.raises(BenchError, match="positive integers"):
+        make_record(
+            run_id="r0", seed=17, arm="requested", step=0, layer_id=0,
+            scope="global", controller_input="requested",
+            batch_tokens=4, capacity_rows=[4], top_k=0,
+            requested=[0, 0], admitted=[0, 0], capacity=[5, 5],
+            bias_before=[0.0, 0.0], bias_after=[0.0, 0.0],
+        )
 
 
 def test_make_record_rejects_bias_length_mismatch():
@@ -117,7 +117,7 @@ def test_make_record_rejects_bias_length_mismatch():
         make_record(
             run_id="r1", seed=17, arm="requested", step=0, layer_id=0,
             scope="global", controller_input="requested",
-            batch_tokens=4, top_k=2,
+            batch_tokens=4, capacity_rows=[4], top_k=2,
             requested=[4, 2, 0, 2], admitted=[4, 2, 0, 2],
             capacity=[4, 4, 4, 4], bias_before=[0.0, 0.0],
             bias_after=[0.0] * 4,

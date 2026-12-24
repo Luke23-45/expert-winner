@@ -36,7 +36,7 @@ Here, `R_e` denotes the number of assignments requested for expert `e` before to
 
 **What it does not isolate.** M1 changes both the control mechanism and the optimization objective, so it does not isolate the count-signal effect. A result against M1 is a method comparison, not evidence that requested counts caused the difference. Its loss coefficient and the framework's exact Top-(K) loss definition must be recorded and given a declared tuning budget.
 
-**Repository mapping.** The older Megatron launcher has an `aux_loss` condition. In the newer clean-room benchmark, M1 is listed in the protocol but is gated; the launch builder intentionally does not build it until its pinned Megatron loss flag and configuration are verified. Thus “listed” does not yet mean “ready in the current clean-room runner.”
+**Repository mapping.** The older Megatron launcher has an `aux_loss` condition. In the newer clean-room benchmark, M1 is wired in the launch builder (`--moe-router-load-balancing-type aux_loss`, `--moe-aux-loss-coeff 0.01`, per-microbatch scope declared in the protocol) but remains gated: it cannot enter a confirmatory plan until its method-admission gate passes. M0/M1 carry zero-init expert bias as measurement-only telemetry state (never updated), because without it the pinned router provisions no count buffers and no telemetry rows are staged.
 
 **Primary reference:** [Switch Transformers (Fedus, Zoph, and Shazeer, 2022)](https://jmlr.org/papers/v23/21-0998.html). The paper defines the differentiable balancing loss from hard assignment fractions and average router probabilities.
 
@@ -137,9 +137,10 @@ The code distinguishes method names, plan eligibility, and runnable launch wirin
 | Arms | Current code facts |
 |---|---|
 | M0 | Mapped to `none` in the newer benchmark launch builder; `none` also exists in the older launcher. |
-| M1 | `aux_loss` exists in the older launcher. The newer protocol lists M1 as gated, and the newer launch builder currently omits its adapter mapping pending verification of the pinned Megatron flag. |
+| M1 | `aux_loss` exists in the older launcher and is wired in the newer launch builder (coeff 0.01 frozen, per-microbatch scope). The newer protocol lists M1 as gated for confirmatory plans. |
 | M2, M3 | Admitted/requested count adapters exist in both the older launcher and newer clean-room benchmark wiring. The newer protocol assigns matched initialization/rate values; confirmatory training is a separate, not-yet-established status. |
-| M4–M8 | Present as named, gated candidates in the newer protocol; the newer launch builder does not implement their method adapters. A gate passing in a plan must follow a source-to-code audit and checks, not merely a configuration edit. |
+| M4, M6 | Development adapters exist and are wired in the newer launch builder, but both remain gated for confirmatory plans. Every gated arm (M1, M4-M8) requires recorded passed GPU-smoke evidence (seed 999 at cf 0.75/disabled/1.0/1.25, distinct evidence refs); pending evidence and bare `gate_passed` declarations never pass. |
+| M5, M7, M8 | Present as named, gated candidates in the newer protocol; no launch-builder adapter yet. A gate passing in a plan must follow a source-to-code audit and checks, not merely a configuration edit. |
 
 The older launcher also has `native_admitted`, used for parity/overhead checks. It is not an additional M0–M8 scientific method. See the [current candidate lineup](../implementation_plan/final_comparison_lineup.md), [comparison design and gates](../implementation_plan/experiment_comparison_design.md), [typed arm protocol](../../src/moe_bench/bench/protocol.py), [launch builder](../../src/moe_bench/bench/launch_builder.py), and [older Megatron adapter guide](../../experiments/megatron_feedback/README.md) for code-specific details. These status notes describe the repository at review time and do not decide the final training matrix.
 

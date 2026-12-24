@@ -21,7 +21,16 @@ Discipline enforced here (protocol sections 9 and 13.2):
 * every row is validated against the mass-balance invariants
   (``sum(R) = K * batch_tokens``, ``A = min(R, C)`` elementwise bounds,
   ``J = R - A``) so a mis-wired adapter fails at write time, not in the
-  analysis.
+  analysis;
+* schema v3 rows record ``capacity_rows``: the token-row count of every
+  router call accumulated into the row, IN CALL ORDER and INCLUDING
+  padding rows. ``batch_tokens`` counts only valid (non-padding)
+  tokens, while the pinned capacity formula is evaluated per call on
+  all rows presented to the router, so the exact accumulated capacity
+  ``sum_i ceil(factor * K * capacity_rows[i] / experts)`` is only
+  verifiable offline from this basis (microbatch partitioning and
+  padding both change the per-call ceil). ``layer_id`` is 0-indexed
+  (the adapter normalizes Megatron's 1-indexed ``layer_number``).
 """
 
 from __future__ import annotations
@@ -38,8 +47,8 @@ from moe_bench.data.jsonlio import incremental_jsonl_writer
 
 logger = logging.getLogger(__name__)
 
-TELEMETRY_SCHEMA_VERSION = 2
-SUPPORTED_TELEMETRY_SCHEMA_VERSIONS = frozenset({1, TELEMETRY_SCHEMA_VERSION})
+TELEMETRY_SCHEMA_VERSION = 3
+SUPPORTED_TELEMETRY_SCHEMA_VERSIONS = frozenset({1, 2, TELEMETRY_SCHEMA_VERSION})
 TELEMETRY_DIR_NAME = "telemetry"
 CONTROLLER_INPUTS = (
     "requested",
@@ -53,13 +62,46 @@ SCOPES = ("global", "local")
 
 
 def _count_vector(value, experts: int, where: str) -> np.ndarray:
-    array = np.asarray(value, dtype=np.int64)
+    # Strict integers only: np.asarray(..., dtype=int64) would silently
+    # truncate 1.5 -> 1 and parse "1" -> 1, laundering malformed rows
+    # (e.g. hand-edited JSONL read back by the analyzer) into valid
+    # counts. Bools are not counts either.
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind not in "iu":
+            raise BenchError(f"{where} must contain strict integers.")
+        array = value.astype(np.int64)
+    elif isinstance(value, (list, tuple)):
+        if any(type(item) is not int for item in value):
+            raise BenchError(f"{where} must contain strict integers.")
+        array = np.asarray(value, dtype=np.int64)
+    else:
+        raise BenchError(f"{where} must be a list of {experts} integers.")
     if array.shape != (experts,):
         raise BenchError(
             f"{where} must have {experts} entries, got shape {array.shape}."
         )
     if (array < 0).any():
         raise BenchError(f"{where} must be nonnegative.")
+    return array
+
+
+def _bias_vector(value, experts: int, where: str) -> np.ndarray:
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind not in "fiu":
+            raise BenchError(f"{where} must contain finite numbers.")
+        array = value.astype(np.float64)
+    elif isinstance(value, (list, tuple)):
+        if any(type(item) not in (int, float) for item in value):
+            raise BenchError(f"{where} must contain finite numbers.")
+        array = np.asarray(value, dtype=np.float64)
+    else:
+        raise BenchError(f"{where} must be a list of {experts} numbers.")
+    if array.shape != (experts,):
+        raise BenchError(
+            f"{where} must have {experts} entries, got shape {array.shape}."
+        )
+    if not np.isfinite(array).all():
+        raise BenchError(f"{where} must be finite.")
     return array
 
 
@@ -90,6 +132,7 @@ def validate_record(row: Mapping, *, experts: int, top_k: int) -> None:
         "scope", "controller_input", "batch_tokens", "top_k", "experts",
         "requested_counts", "admitted_counts", "capacity_counts",
         "rejected_counts", "bias_before", "bias_after",
+        "dropped_total", "clipped_experts", "all_experts_saturated",
     ):
         if required not in row:
             raise BenchError(f"telemetry row missing {required!r}.")
@@ -106,8 +149,37 @@ def validate_record(row: Mapping, *, experts: int, top_k: int) -> None:
             row["controller_metrics"], Mapping
         ):
             raise BenchError("controller_metrics must be an object or null.")
-    if row["experts"] != experts or row["top_k"] != top_k:
+    if schema_version >= 3 and "capacity_rows" not in row:
+        raise BenchError(
+            "schema version 3 telemetry requires capacity_rows (the "
+            "per-router-call token-row basis, including padding)."
+        )
+    if "capacity_rows" in row:
+        capacity_rows = row["capacity_rows"]
+        if (
+            not isinstance(capacity_rows, (list, tuple))
+            or not capacity_rows
+            or any(type(v) is not int or v < 0 for v in capacity_rows)
+        ):
+            raise BenchError(
+                "capacity_rows must be a non-empty list of nonnegative "
+                "strict integers (token rows per router call, including "
+                "padding, in call order)."
+            )
+    if type(experts) is not int or type(top_k) is not int or experts < 1 or top_k < 1:
+        raise BenchError("run geometry experts/top_k must be positive integers.")
+    if (
+        type(row["experts"]) is not int
+        or type(row["top_k"]) is not int
+        or row["experts"] != experts
+        or row["top_k"] != top_k
+    ):
         raise BenchError("row geometry disagrees with the run geometry.")
+    for field in ("dropped_total", "clipped_experts"):
+        if type(row[field]) is not int or row[field] < 0:
+            raise BenchError(f"{field} must be a nonnegative integer.")
+    if type(row["all_experts_saturated"]) is not bool:
+        raise BenchError("all_experts_saturated must be a boolean.")
     if row["controller_input"] not in CONTROLLER_INPUTS:
         raise BenchError(f"unknown controller_input {row['controller_input']!r}.")
     if row["scope"] not in SCOPES:
@@ -118,6 +190,13 @@ def validate_record(row: Mapping, *, experts: int, top_k: int) -> None:
         raise BenchError("layer_id must be a nonnegative integer.")
     if type(row["batch_tokens"]) is not int or row["batch_tokens"] < 0:
         raise BenchError("batch_tokens must be a nonnegative integer.")
+    if "capacity_rows" in row and sum(row["capacity_rows"]) < row["batch_tokens"]:
+        raise BenchError(
+            "capacity_rows total (rows including padding) must be at "
+            "least batch_tokens (valid tokens only); got "
+            f"sum(capacity_rows)={sum(row['capacity_rows'])} < "
+            f"batch_tokens={row['batch_tokens']}."
+        )
 
     admitted = _count_vector(row["admitted_counts"], experts, "admitted_counts")
     if row["capacity_counts"] is None:
@@ -151,27 +230,15 @@ def validate_record(row: Mapping, *, experts: int, top_k: int) -> None:
                 )
         if row["rejected_counts"] is not None:
             raise BenchError("no-drop rows (null capacity) have no rejections.")
-        if not np.isfinite(np.asarray(row["bias_before"], dtype=np.float64)).all() or not np.isfinite(
-            np.asarray(row["bias_after"], dtype=np.float64)
-        ).all():
-            raise BenchError("bias vectors must be finite.")
-        if np.asarray(row["bias_before"], dtype=np.float64).shape != (experts,) or np.asarray(
-            row["bias_after"], dtype=np.float64
-        ).shape != (experts,):
-            raise BenchError("bias vectors must have one entry per expert.")
+        _bias_vector(row["bias_before"], experts, "bias_before")
+        _bias_vector(row["bias_after"], experts, "bias_after")
         return
 
     capacity = _count_vector(row["capacity_counts"], experts, "capacity_counts")
     if (admitted > capacity).any():
         raise BenchError("admitted counts exceed capacity.")
-    if not np.isfinite(np.asarray(row["bias_before"], dtype=np.float64)).all() or not np.isfinite(
-        np.asarray(row["bias_after"], dtype=np.float64)
-    ).all():
-        raise BenchError("bias vectors must be finite.")
-    if np.asarray(row["bias_before"], dtype=np.float64).shape != (experts,) or np.asarray(
-        row["bias_after"], dtype=np.float64
-    ).shape != (experts,):
-        raise BenchError("bias vectors must have one entry per expert.")
+    _bias_vector(row["bias_before"], experts, "bias_before")
+    _bias_vector(row["bias_after"], experts, "bias_after")
 
     dropped_total = top_k * row["batch_tokens"] - int(admitted.sum())
     if row["requested_counts"] is None:
@@ -235,6 +302,7 @@ def make_record(
     capacity: Sequence[int] | None,
     bias_before: Sequence[float],
     bias_after: Sequence[float],
+    capacity_rows: Sequence[int],
     controller_metrics: Mapping | None = None,
 ) -> dict:
     """Build one validated telemetry row, deriving the redundant fields.
@@ -245,6 +313,14 @@ def make_record(
     ``dropped_total == 0``. The derived fields are computed here and
     re-validated, so the writer can never emit a row whose derived fields
     disagree with its counts.
+
+    ``capacity_rows`` is REQUIRED (no default): the token-row count of
+    each router call accumulated into this row, in call order, including
+    padding rows. It is the exact basis of the pinned per-call capacity
+    formula; deriving it from ``batch_tokens`` would silently assume a
+    single padding-free call, which is exactly the assumption schema v3
+    exists to remove. Callers representing a single padding-free call
+    pass ``[batch_tokens]`` explicitly. ``layer_id`` is 0-indexed.
     """
     experts = len(admitted)
     admitted_array = _count_vector(admitted, experts, "admitted")
@@ -253,7 +329,7 @@ def make_record(
     if controller_metrics is not None and not isinstance(controller_metrics, Mapping):
         raise BenchError("controller_metrics must be an object or null.")
     if capacity is None:
-        capacity_rows = None
+        capacity_counts = None
         rejected = None
         dropped_total = top_k * batch_tokens - int(admitted_array.sum())
         clipped = 0
@@ -263,7 +339,7 @@ def make_record(
         )
     else:
         capacity_array = _count_vector(capacity, experts, "capacity")
-        capacity_rows = [int(v) for v in capacity_array]
+        capacity_counts = [int(v) for v in capacity_array]
         if requested is None:
             rejected = None
             dropped_total = top_k * batch_tokens - int(admitted_array.sum())
@@ -291,7 +367,12 @@ def make_record(
         "experts": experts,
         "requested_counts": requested_rows,
         "admitted_counts": [int(v) for v in admitted_array],
-        "capacity_counts": capacity_rows,
+        "capacity_counts": capacity_counts,
+        "capacity_rows": (
+            list(capacity_rows)
+            if isinstance(capacity_rows, (list, tuple))
+            else capacity_rows
+        ),
         "rejected_counts": rejected,
         "bias_before": [float(v) for v in bias_before],
         "bias_after": [float(v) for v in bias_after],

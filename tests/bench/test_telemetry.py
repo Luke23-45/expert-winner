@@ -24,7 +24,7 @@ def _valid_row(**overrides) -> dict:
         layer_id=3,
         scope="global",
         controller_input="requested",
-        batch_tokens=8,
+        batch_tokens=8, capacity_rows=[8],
         top_k=2,
         requested=[2, 2, 2, 2, 2, 2, 2, 2],
         admitted=[1, 1, 1, 1, 1, 1, 1, 1],
@@ -134,7 +134,7 @@ def test_admitted_arm_row_carries_no_requested_vector():
         layer_id=3,
         scope="global",
         controller_input="admitted",
-        batch_tokens=8,
+        batch_tokens=8, capacity_rows=[8],
         top_k=2,
         requested=None,
         admitted=[1, 1, 1, 1, 1, 1, 1, 1],
@@ -160,7 +160,7 @@ def test_no_drop_row_enforces_the_h4_identity():
         layer_id=0,
         scope="global",
         controller_input="requested",
-        batch_tokens=8,
+        batch_tokens=8, capacity_rows=[8],
         top_k=2,
         requested=requested,
         admitted=admitted,
@@ -202,7 +202,7 @@ def test_aggregate_handles_null_requested_and_capacity():
             layer_id=1,
             scope="global",
             controller_input="admitted",
-            batch_tokens=8,
+            batch_tokens=8, capacity_rows=[8],
             top_k=2,
             requested=None,
             admitted=[1, 1, 1, 1, 1, 1, 1, 1],
@@ -230,7 +230,7 @@ def test_no_drop_row_enforces_conservation_even_with_matching_counts():
         layer_id=0,
         scope="global",
         controller_input="requested",
-        batch_tokens=8,
+        batch_tokens=8, capacity_rows=[8],
         top_k=2,
         requested=[2, 2, 2, 2, 2, 2, 2, 2],
         admitted=[2, 2, 2, 2, 2, 2, 2, 2],
@@ -248,7 +248,7 @@ def test_no_drop_row_enforces_conservation_even_with_matching_counts():
         layer_id=0,
         scope="global",
         controller_input="requested",
-        batch_tokens=8,
+        batch_tokens=8, capacity_rows=[8],
         top_k=2,
         requested=[1, 1, 1, 1, 1, 1, 1, 1],
         admitted=[1, 1, 1, 1, 1, 1, 1, 1],
@@ -263,8 +263,8 @@ def test_no_drop_row_enforces_conservation_even_with_matching_counts():
         make_record(**undercounted_kwargs)
 
 
-def test_schema_v2_controller_metrics_and_v1_backward_compatibility(tmp_path):
-    row_v2 = make_record(
+def test_schema_v3_capacity_rows_and_legacy_backward_compatibility(tmp_path):
+    row_v3 = make_record(
         run_id="cell",
         seed=17,
         arm="M4",
@@ -272,7 +272,7 @@ def test_schema_v2_controller_metrics_and_v1_backward_compatibility(tmp_path):
         layer_id=0,
         scope="global",
         controller_input="score_margin",
-        batch_tokens=8,
+        batch_tokens=8, capacity_rows=[8],
         top_k=2,
         requested=[2] * 8,
         admitted=[2] * 8,
@@ -281,23 +281,35 @@ def test_schema_v2_controller_metrics_and_v1_backward_compatibility(tmp_path):
         bias_after=[0.0] * 8,
         controller_metrics={"controller": "kimi_qb", "optimizer_update_applied": True},
     )
-    assert row_v2["schema_version"] == 2
-    validate_record(row_v2, experts=8, top_k=2)
+    assert row_v3["schema_version"] == 3
+    assert row_v3["capacity_rows"] == [8]
+    validate_record(row_v3, experts=8, top_k=2)
 
-    missing_metrics = dict(row_v2)
+    missing_basis = dict(row_v3)
+    del missing_basis["capacity_rows"]
+    with pytest.raises(BenchError, match="requires capacity_rows"):
+        validate_record(missing_basis, experts=8, top_k=2)
+
+    missing_metrics = dict(row_v3)
     del missing_metrics["controller_metrics"]
     with pytest.raises(BenchError, match="requires controller_metrics"):
         validate_record(missing_metrics, experts=8, top_k=2)
 
-    bool_sv = dict(row_v2, schema_version=True)
+    bool_sv = dict(row_v3, schema_version=True)
     with pytest.raises(BenchError, match="schema version"):
         validate_record(bool_sv, experts=8, top_k=2)
 
-    # Legacy schema v1 rows without controller_metrics must still be readable.
-    row_v1 = dict(row_v2)
+    # Legacy schema v1/v2 rows without capacity_rows must still be
+    # readable at the schema layer (analysis fail-closes them for
+    # confirmatory plans; see test_final_rereview_fixes).
+    row_v1 = dict(row_v3)
     row_v1["schema_version"] = 1
     del row_v1["controller_metrics"]
+    del row_v1["capacity_rows"]
     validate_record(row_v1, experts=8, top_k=2)
+    row_v2 = dict(row_v3, schema_version=2)
+    del row_v2["capacity_rows"]
+    validate_record(row_v2, experts=8, top_k=2)
 
     import json
 

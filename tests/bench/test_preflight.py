@@ -117,16 +117,44 @@ def test_megatron_check_passes_recorded_patch_path(wrong_commit_repo, monkeypatc
     assert result.status == PASS
 
 
+def _plan_dict(**kwargs):
+    from moe_bench.bench.protocol import default_protocol
+
+    protocol = default_protocol(**kwargs)
+    return {
+        "protocol": protocol.to_dict(),
+        "complete": protocol.complete,
+        "plan_kind": protocol.plan_kind,
+    }
+
+
 def test_plan_readiness_gates():
-    incomplete = {"complete": False}
+    incomplete = _plan_dict(seeds=(1,))
     assert check_plan_ready(incomplete, require_complete=False).status == SKIPPED
     assert check_plan_ready(incomplete, require_complete=True).status == FAIL
-    complete = {"complete": True}
+    complete = _plan_dict(
+        token_budget=4096,
+        data_manifest_sha256="a" * 64,
+        seed_provenance="power-calculated",
+    )
+    assert complete["complete"] is True
     assert check_plan_ready(complete, require_complete=True).status == PASS
+    dev = _plan_dict(plan_kind="dev")
+    dev_result = check_plan_ready(dev, require_complete=False)
+    assert dev_result.status == SKIPPED
+    assert "dev plan (seed 999) is never complete" in dev_result.detail
+    assert check_plan_ready(dev, require_complete=True).status == FAIL
+    # Raw claims are not trusted: completeness/plan_kind are
+    # re-derived from the protocol payload.
+    forged = dict(incomplete, complete=True)
+    assert check_plan_ready(forged, require_complete=True).status == FAIL
+    forged_kind = dict(dev, plan_kind="confirmatory")
+    assert check_plan_ready(forged_kind, require_complete=False).status == FAIL
+    assert check_plan_ready({"complete": True}, require_complete=True).status == FAIL
 
 
 def test_full_preflight_dev_mode_allows_skips(tmp_path):
-    plan = {"complete": False}
+    plan = _plan_dict(seeds=(1,))
     results = run_preflight(plan=plan, require_complete_plan=False)
     # No CUDA requirement, no megatron root, no prefixes: on a dev box
     # nothing may FAIL — unavailable inputs skip loudly instead.

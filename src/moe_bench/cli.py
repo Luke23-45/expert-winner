@@ -16,6 +16,7 @@ import sys
 from collections.abc import Sequence
 
 from moe_bench import __version__
+from moe_bench.bench.protocol import CONFIRMATORY_SEEDS, DEV_SEED, PLAN_KINDS
 from moe_bench.data import acquire, checks, paths, pipeline, source
 from moe_bench.data import tokenizer as tokenizer_mod
 from moe_bench.data.errors import MoebenchError
@@ -250,7 +251,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     bench_plan = bench_sub.add_parser("plan", help="write the reviewable run plan")
     bench_plan.add_argument("--out", required=True, help="plan.json path (immutable once written)")
-    bench_plan.add_argument("--seeds", default="17,18,19,20,21", help="comma-separated seeds")
+    bench_plan.add_argument(
+        "--seeds",
+        default=None,
+        help="comma-separated seeds (default: the frozen confirmatory "
+        f"set {','.join(str(seed) for seed in CONFIRMATORY_SEEDS)}, or "
+        f"{DEV_SEED} for --plan-kind dev)",
+    )
+    bench_plan.add_argument(
+        "--plan-kind",
+        default="confirmatory",
+        choices=list(PLAN_KINDS),
+        help="confirmatory (default) or explicitly marked dev plan "
+        f"(seed {DEV_SEED} only, never complete)",
+    )
     bench_plan.add_argument(
         "--arms", default=None, help="comma-separated arm ids (default: the ungated arms)"
     )
@@ -263,7 +277,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--gate-arm",
         action="append",
         default=[],
-        help="record a method-admission gate as passed (only after the gate work)",
+        help="record a method-admission gate as passed; requires matching "
+        "--gate-evidence (a bare gate declaration is refused)",
+    )
+    bench_plan.add_argument(
+        "--gate-evidence",
+        action="append",
+        default=[],
+        metavar="ARM=PATH.json",
+        help="passed gate-evidence JSON for a gated arm (seed-999 smoke "
+        "checklist, all capacities, distinct evidence refs)",
     )
     _add_common_args(bench_plan)
 
@@ -316,13 +339,18 @@ def build_parser() -> argparse.ArgumentParser:
         parser.add_argument("--device-ids", default=None, help="e.g. 0,1,2")
         parser.add_argument("--data-train", required=True)
         parser.add_argument("--data-valid", required=True)
-        parser.add_argument("--data-test", required=True)
+        parser.add_argument("--data-test", default=None, help="dev plans only; confirmatory launches reject a test prefix (Step 4)")
         parser.add_argument("--tokenizer-dir", required=True)
         parser.add_argument(
             "--extra-arg",
             action="append",
             default=[],
-            help="additional Megatron flags (owned/denied flags are refused)",
+            help=(
+                "additional Megatron flags, strict allowlist only: "
+                "--lr, --micro-batch-size, --global-batch-size, "
+                "--log-throughput (use --flag=value); every other flag "
+                "is refused"
+            ),
         )
         parser.add_argument(
             "--scope", default="global", choices=["global", "local"],
@@ -522,7 +550,11 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
             data_manifest_sha = hashing.sha256_file(
                 paths.build_identity_path(builds[0])
             )
-        seeds = tuple(int(item) for item in args.seeds.split(",") if item.strip())
+        seeds = (
+            tuple(int(item) for item in args.seeds.split(",") if item.strip())
+            if args.seeds
+            else None  # protocol default: confirmatory set, or dev seed
+        )
         arms = (
             tuple(item.strip() for item in args.arms.split(",") if item.strip())
             if args.arms
@@ -531,18 +563,31 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
         capacities = tuple(
             item.strip() for item in args.capacities.split(",") if item.strip()
         )
+        gate_evidence = {}
+        for item in args.gate_evidence:
+            arm_id, sep, evidence_path = item.partition("=")
+            if not sep or not arm_id or not evidence_path:
+                raise MoebenchError(
+                    f"--gate-evidence must be ARM=PATH.json, got {item!r}."
+                )
+            from moe_bench.data import jsonlio as _jsonlio
+
+            gate_evidence[arm_id] = _jsonlio.read_json(Path(evidence_path))
         protocol = default_protocol(
             seeds=seeds,
+            plan_kind=args.plan_kind,
             arm_ids=arms,
             capacity_names=capacities,
             token_budget=args.token_budget,
             data_manifest_sha256=data_manifest_sha,
             gated_arms=tuple(args.gate_arm),
+            gate_evidence=gate_evidence,
         )
         plan = write_plan(protocol, Path(args.out))
         print(
             f"plan written: {plan['cell_count']} cells "
-            f"({'complete' if plan['complete'] else 'INCOMPLETE — frozen values missing'})"
+            f"({plan['plan_kind']} plan, "
+            f"{'complete' if plan['complete'] else 'INCOMPLETE — frozen values missing'})"
         )
         if dataset_name is not None:
             print(
@@ -621,7 +666,7 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
             device_ids=args.device_ids,
             data_train_prefix=Path(args.data_train),
             data_valid_prefix=Path(args.data_valid),
-            data_test_prefix=Path(args.data_test),
+            data_test_prefix=Path(args.data_test) if args.data_test else None,
             tokenizer_dir=Path(args.tokenizer_dir),
             sitecustomize_dir=sitecustomize_dir,
             extra_args=tuple(args.extra_arg),
@@ -652,9 +697,12 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
         primary = analysis["primary_contrast"]["effect"]
         if primary["status"] == "ok":
             lower, upper = primary["interval_95"]
+            # Primary outcome is requested-TV (M2 - M3 at cf 0.75);
+            # Δ_NLL is only the secondary preservation contrast.
             print(
-                f"primary Δ_NLL: {primary['mean_effect']:.6f} over {primary['n']} "
-                f"paired seeds, 95% CI [{lower:.6f}, {upper:.6f}]"
+                f"primary Δ_TV: {primary['mean_effect']:.6f} over {primary['n']} "
+                f"paired seeds, 95% CI [{lower:.6f}, {upper:.6f}] "
+                f"[{analysis['primary_contrast'].get('status_label', 'unknown')}]"
             )
         else:
             print(f"primary contrast: {primary['detail']}")

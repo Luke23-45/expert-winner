@@ -12,9 +12,40 @@ refuses to produce a plan that violates the design invariants:
   must be present;
 * M2 and M3 must carry IDENTICAL parameters — the intervention is only the
   count signal (section 3, "Same rate and selection rule for both arms");
-* every candidate method (M1, M4-M8) is gated: it cannot enter a plan until
-  its method-admission gate is recorded as passed (section 3 gates);
+* every candidate method (M1, M4-M8) is gated: it cannot enter a
+  confirmatory plan until its method-admission gate is recorded as passed
+  WITH evidence — a seed-999 GPU-smoke checklist covering all four
+  capacity conditions, each entry passed with a distinct evidence
+  reference. A bare ``gate_passed=True`` self-declaration is refused for
+  every gated arm (section 3 gates);
 * duplicate cell identities and empty seed sets fail closed.
+
+Seed design (Step 2 freeze, D8): the confirmatory seed set is
+``CONFIRMATORY_SEEDS`` and seed 999 is reserved for development. A plan is
+explicitly ``plan_kind="confirmatory"`` or ``plan_kind="dev"``; a
+confirmatory plan may never contain the dev seed, and a dev plan uses the
+dev seed only, is never complete, and is the only plan kind in which a
+gated arm may appear before its method-admission gate passes (that is how
+the gate smoke itself is run). D8 pairing: a seed is a joint
+initialization + data-order replicate — every arm and every capacity
+condition is paired within the same seed, so seed-level differences are
+paired contrasts, never independent samples across arms.
+
+Completeness (confirmatory freeze): a plan is ``complete`` only when it is
+confirmatory AND carries exactly the frozen seed set
+``CONFIRMATORY_SEEDS``, all four capacity conditions (including 0.75), a
+positive-integer token budget, a sha256-hex data-manifest digest,
+power-calculated seed provenance, and the equality-frozen M2/M3 bias
+contract. Subset plans (fewer seeds/capacities, dev plans) may exist for
+smokes and wiring checks, but they are never complete and never
+confirmatory-complete, whatever values they carry.
+
+Legacy migration never manufactures compliance: absent/None arm
+parameters are not filled from frozen defaults (not for gated arms, not
+for ``score_space``/``expert_bias_mode``, not for the M2/M3 bias
+contract). A legacy gated or confirmatory payload missing contract
+fields fails validation explicitly; only the outcome-hierarchy and
+plan-kind markings migrate.
 
 The plan is generated before any run and is the only thing the launcher and
 analyzer consume; they never rebuild the matrix themselves.
@@ -22,12 +53,13 @@ analyzer consume; they never rebuild the matrix themselves.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import logging
-import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from moe_bench import __version__
 from moe_bench.data import hashing, jsonlio
@@ -44,6 +76,113 @@ CONTROL_ARM = "M0"  # no balancing
 PRIMARY_CAPACITY = 0.75  # theorem-aligned scarcity stress (section 4)
 REQUIRED_ARMS = (CONTROL_ARM, MATCHED_ARM, PRIMARY_ARM)
 
+# Step 1 outcome hierarchy (frozen 24 Dec 2026): mechanism primary,
+# validation NLL as non-inferiority/preservation check.
+PRIMARY_OUTCOME = "requested_tv_m2_minus_m3_cf_075"
+SECONDARY_OUTCOME = "validation_nll_non_inferiority"
+SUPPORTING_METRICS = (
+    "requested_max_vio",
+    "requested_min_vio",
+    "requested_cv",
+    "utr",
+    "der",
+    "drop_rate",
+    "saturation_fraction",
+    "bias_divergence",
+    "bias_activity",
+)
+EVALUATION_WINDOW = (51, 100)  # inclusive optimizer steps, late-run window
+
+# Step 4 eval freeze (24 Dec 2026): validation only, at steps 50 and 100
+# of the 100-step run; the test split is never touched by a confirmatory
+# launch (no --test-data-path, no --split; explicit --valid-data-path).
+EVAL_INTERVAL = 50
+EVAL_ITERS = 10
+EVAL_DATA_POLICY = "validation_only_test_untouched"
+
+# Step 5 analysis freeze: the single confirmatory test is directional
+# (H1: mean d_s > 0) at alpha 0.05, unadjusted; every other comparison
+# is Holm-adjusted or explicitly exploratory.
+PRIMARY_ALPHA = 0.05
+PRIMARY_HYPOTHESIS = "mean_d_greater_than_zero"
+
+# Step 6 anti-peeking rule, serialized into every plan.
+ANTI_PEEKING_STATEMENT = (
+    "anti-peeking: once Wave 1 passes the technical gates, all 5 "
+    "confirmatory seeds run to completion; never stop early because "
+    "early seeds look good or bad. Only the hard technical abort "
+    "rules (disabled M2!=M3 identity, skipped_iters>0, requested-count "
+    "sum mismatch, no saturation at cf 0.75) may stop the sweep."
+)
+
+# Step 2 seed freeze: single source of truth for the seed design. The old
+# consecutive 17-21 set is retired; do not reintroduce it anywhere (CLI
+# defaults derive from these constants).
+CONFIRMATORY_SEEDS = (17, 23, 42, 101, 202)
+DEV_SEED = 999  # reserved for development/smoke; never confirmatory
+PLAN_KIND_CONFIRMATORY = "confirmatory"
+PLAN_KIND_DEV = "dev"
+PLAN_KINDS = (PLAN_KIND_CONFIRMATORY, PLAN_KIND_DEV)
+# D8 pairing statement, serialized into every plan (schema field
+# ``seed_pairing``) so the pairing unit cannot drift from the design.
+SEED_PAIRING_STATEMENT = (
+    "D8: a seed is a joint initialization + data-order replicate; all arms "
+    "and all capacity conditions are paired within the same seed."
+)
+
+# Step 3 frozen method constants (equality-frozen by validate()).
+SCORE_SPACE = "sigmoid"  # every arm, no exceptions
+AUX_LOSS_COEFF = 0.01  # M1 Switch/ST-MoE aux loss
+AUX_LOSS_SCOPE = "per_microbatch_forward"
+ID_INTEGRAL_GAIN = 0.006  # M6 Ki, sigmoid score space
+ID_DERIVATIVE_GAIN = 0.006  # M6 Kd, sigmoid score space
+QB_HISTOGRAM_BINS = 1000  # M4 pooled histogram resolution
+# Measurement-only expert bias (M0/M1): zero-init bias state exists so the
+# adapter can record requested/admitted telemetry; it is never updated.
+EXPERT_BIAS_MEASUREMENT_ONLY = "zero_init_measurement_only_never_updated"
+QB_BIAS_SPACE = "sigmoid_score_plus_bias_selection_only"
+BIAS_UPDATE_RATE = 0.001  # M2/M3 equality-frozen signed-bias rate
+BIAS_INIT = "zero"  # M2/M3 equality-frozen bias initialization
+# Gate GPU smoke checklist (every gated arm): seed 999 at every capacity.
+GATE_SMOKE_CAPACITIES = (
+    ("stress_075", 0.75),
+    ("disabled", None),
+    ("nominal_100", 1.0),
+    ("slack_125", 1.25),
+)
+
+
+# Backwards-compatible alias (M4 was the first arm with recorded evidence).
+M4_GATE_SMOKE_CAPACITIES = GATE_SMOKE_CAPACITIES
+
+
+def pending_gate_evidence() -> dict:
+    """Explicit pending gate evidence (never a fake pass).
+
+    The checklist is the GPU smoke that must actually run on the reserved
+    dev seed before ``gate_passed`` may be recorded for any gated arm;
+    validate() refuses ``gate_passed=True`` while this evidence is still
+    pending, and refuses a bare ``gate_passed`` with no evidence at all.
+    """
+    return {
+        "status": "pending",
+        "gpu_smoke_checklist": [
+            {
+                "seed": DEV_SEED,
+                "capacity_name": name,
+                "capacity_factor": factor,
+                "status": "pending",
+                "evidence_ref": None,
+            }
+            for name, factor in GATE_SMOKE_CAPACITIES
+        ],
+    }
+
+
+def m4_pending_gate_evidence() -> dict:
+    """Alias: M4 pending gate evidence (see pending_gate_evidence)."""
+    return pending_gate_evidence()
+
 
 @dataclass(frozen=True)
 class ArmSpec:
@@ -59,13 +198,30 @@ class ArmSpec:
 
 
 ARM_SPECS: tuple[ArmSpec, ...] = (
-    ArmSpec("M0", "no_balancing", "control", "none", False),
-    ArmSpec("M1", "switch_stmoe_aux_loss", "baseline", "aux_loss", True,
-            {"aux_loss_coeff": None}),
+    ArmSpec(
+        "M0", "no_balancing", "control", "none", False,
+        {"score_space": SCORE_SPACE, "expert_bias_mode": EXPERT_BIAS_MEASUREMENT_ONLY},
+    ),
+    ArmSpec(
+        "M1", "switch_stmoe_aux_loss", "baseline", "aux_loss", True,
+        {
+            "score_space": SCORE_SPACE,
+            "aux_loss_coeff": AUX_LOSS_COEFF,
+            "load_balancing_type": "aux_loss",
+            # Megatron computes the Switch aux loss inside each microbatch
+            # forward (per MoE layer); it is not a global-batch statistic.
+            # Declared here so M1 is never described as global-batch.
+            "aux_loss_scope": AUX_LOSS_SCOPE,
+            "expert_bias_mode": EXPERT_BIAS_MEASUREMENT_ONLY,
+            "gate_evidence": pending_gate_evidence(),
+        },
+    ),
     ArmSpec(MATCHED_ARM, "admitted_count_signed_bias", "matched_signal", "admitted", False,
-            {"bias_update_rate": 0.001, "bias_init": "zero"}),
+            {"score_space": SCORE_SPACE, "bias_update_rate": BIAS_UPDATE_RATE,
+             "bias_init": BIAS_INIT}),
     ArmSpec(PRIMARY_ARM, "requested_count_signed_bias", "matched_signal", "requested", False,
-            {"bias_update_rate": 0.001, "bias_init": "zero"}),
+            {"score_space": SCORE_SPACE, "bias_update_rate": BIAS_UPDATE_RATE,
+             "bias_init": BIAS_INIT}),
     ArmSpec(
         "M4",
         "kimi_quantile_balancing",
@@ -75,21 +231,34 @@ ARM_SPECS: tuple[ArmSpec, ...] = (
         {
             "implementation": "kimi_k3_global_histogram",
             "algorithm_version": "kimi_k3_report_v2",
-            "score_space": "sigmoid",
+            "score_space": SCORE_SPACE,
+            # Bias lives in sigmoid-score space: added to sigmoid scores
+            # for Top-K selection only, excluded from mixture weights.
+            "bias_space": QB_BIAS_SPACE,
+            "mixture_weights": "unbiased_sigmoid_scores",
             "aggregation_scope": "global_batch",
             "reduction_group": "pinned_tp_dp_cp",
             "cutoff": "top_k_plus_one_biased_score",
+            "required_bias_definition": (
+                "top_k_plus_one_biased_score_cutoff_minus_sigmoid_score"
+            ),
             "tie_policy": "pinned_torch_topk",
             "quantile_estimator": "pooled_histogram_linear_within_bin",
             "rank_convention": "first_bin_cdf_at_least_ceil_target",
             "padding_mask": "excluded_from_histogram",
             "bias_centering": "zero_mean",
             "update_interval": "global_training_step",
-            "histogram_bins": 1000,
+            "histogram_bins": QB_HISTOGRAM_BINS,
+            "histogram_bounds": "current_bias_min_minus_1_to_current_bias_max_plus_1",
+            "histogram_bin_width": "(bias_max_minus_bias_min_plus_2)_over_histogram_bins",
+            "histogram_scope": "pooled_global_batch_tp_dp_cp",
             "bias_init": "zero",
+            "gate_evidence": pending_gate_evidence(),
         },
     ),
-    ArmSpec("M5", "exact_quantile_balancing", "candidate", "score_margin", True, {}),
+    ArmSpec("M5", "exact_quantile_balancing", "candidate", "score_margin", True,
+            {"score_space": SCORE_SPACE,
+             "gate_evidence": pending_gate_evidence()}),
     ArmSpec(
         "M6",
         "id_balancing",
@@ -99,21 +268,32 @@ ARM_SPECS: tuple[ArmSpec, ...] = (
         {
             "algorithm_version": "id_balancing_v2",
             "input_signal": "requested",
+            "score_space": SCORE_SPACE,
+            "bias_space": QB_BIAS_SPACE,
             "aggregation_scope": "global_training_step",
             "reduction_group": "pinned_tp_dp_cp",
             "error_definition": "(mean_count_minus_count)_over_mean_count",
+            # Derivative term fires only when the error is worsening
+            # (previous_error * delta_error > 0); e_prev initializes to 0,
+            # so the gate is closed on the first update by construction.
             "derivative_gate": "previous_error_times_delta_positive",
             "bias_centering": "zero_mean",
             "empty_batch": "preserve_state",
             "update_interval": "global_training_step",
-            "integral_gain": None,
-            "derivative_gain": None,
+            "integral_gain": ID_INTEGRAL_GAIN,
+            "derivative_gain": ID_DERIVATIVE_GAIN,
             "bias_init": "zero",
             "previous_error_init": "zero",
+            "checkpoint_state": "persistent_previous_error_buffer_fp32",
+            "gate_evidence": pending_gate_evidence(),
         },
     ),
-    ArmSpec("M7", "phi_balancing", "candidate", "population_load", True, {}),
-    ArmSpec("M8", "load_error_injection", "candidate", "score_gradient", True, {}),
+    ArmSpec("M7", "phi_balancing", "candidate", "population_load", True,
+            {"score_space": SCORE_SPACE,
+             "gate_evidence": pending_gate_evidence()}),
+    ArmSpec("M8", "load_error_injection", "candidate", "score_gradient", True,
+            {"score_space": SCORE_SPACE,
+             "gate_evidence": pending_gate_evidence()}),
 )
 ARM_BY_ID = {spec.id: spec for spec in ARM_SPECS}
 
@@ -147,6 +327,147 @@ class ModelConfig:
     sequence_length: int = 2048
 
 
+def _validate_gate_evidence(
+    arm_id: str, params: Mapping[str, Any], *, gate_passed: bool
+) -> list[str]:
+    """Gate evidence must be explicit for EVERY gated arm; pending never passes.
+
+    ``gate_passed=True`` is only accepted with a passed GPU-smoke
+    checklist: seed 999 at cf 0.75 / disabled / 1.0 / 1.25, each entry
+    passed with a non-empty, DISTINCT evidence reference (run dir /
+    artifact). A bare ``gate_passed`` self-declaration with no (or
+    pending, or duplicated-ref) evidence fails closed. Capacity factors
+    are strict-typed: a float factor must be a float (``1`` and ``True``
+    are not ``1.0``), and the disabled condition must be exactly None.
+    """
+    evidence = params.get("gate_evidence")
+    if not isinstance(evidence, Mapping):
+        raise BenchError(
+            f"arm {arm_id} requires explicit gate_evidence (pending GPU "
+            "smoke checklist or passed evidence); a bare gate_passed "
+            "self-declaration is refused. It is missing or malformed."
+        )
+    unknown_evidence_keys = set(evidence) - {"status", "gpu_smoke_checklist"}
+    if unknown_evidence_keys:
+        raise BenchError(
+            f"arm {arm_id} gate_evidence has unknown keys "
+            f"{sorted(unknown_evidence_keys, key=repr)}."
+        )
+    status = evidence.get("status")
+    if status not in ("pending", "passed"):
+        raise BenchError(
+            f"arm {arm_id} gate_evidence status must be pending/passed, "
+            f"got {status!r}."
+        )
+    checklist = evidence.get("gpu_smoke_checklist")
+    if not isinstance(checklist, (list, tuple)):
+        raise BenchError(
+            f"arm {arm_id} gate_evidence requires a gpu_smoke_checklist list."
+        )
+    expected = dict(GATE_SMOKE_CAPACITIES)  # capacity_name -> factor
+    seen: set[str] = set()
+    passed_refs: list[str] = []
+    for entry in checklist:
+        if not isinstance(entry, Mapping):
+            raise BenchError(
+                f"arm {arm_id} gpu_smoke_checklist entries must be objects."
+            )
+        unknown_entry_keys = set(entry) - {
+            "seed", "capacity_name", "capacity_factor", "status", "evidence_ref",
+        }
+        if unknown_entry_keys:
+            raise BenchError(
+                f"arm {arm_id} gpu_smoke_checklist entry has unknown keys "
+                f"{sorted(unknown_entry_keys, key=repr)}."
+            )
+        name = entry.get("capacity_name")
+        if not isinstance(name, str) or name not in expected or name in seen:
+            raise BenchError(
+                f"arm {arm_id} gpu_smoke_checklist must cover exactly "
+                f"{sorted(expected)}; bad/duplicate entry {name!r}."
+            )
+        seen.add(name)
+        factor = entry.get("capacity_factor")
+        expected_factor = expected[name]
+        if expected_factor is None:
+            factor_ok = factor is None
+        else:
+            # Strict type: reject bool/int for a float capacity factor.
+            factor_ok = type(factor) is float and factor == expected_factor
+        if not factor_ok:
+            raise BenchError(
+                f"arm {arm_id} gpu_smoke_checklist capacity_factor for "
+                f"{name!r} must be {expected_factor!r} "
+                f"({'None' if expected_factor is None else 'a float'}), "
+                f"got {factor!r}."
+            )
+        if entry.get("seed") != DEV_SEED or type(entry.get("seed")) is not int:
+            raise BenchError(
+                f"arm {arm_id} gate smoke runs on the reserved dev seed "
+                f"{DEV_SEED} only."
+            )
+        entry_status = entry.get("status")
+        if entry_status not in ("pending", "passed"):
+            raise BenchError(
+                f"arm {arm_id} gpu_smoke_checklist entry status must be "
+                f"pending/passed, got {entry_status!r}."
+            )
+        if entry_status == "passed":
+            ref = entry.get("evidence_ref")
+            if not isinstance(ref, str) or not ref.strip():
+                raise BenchError(
+                    f"a passed {arm_id} gate smoke entry requires a "
+                    "non-empty evidence_ref (run directory or artifact)."
+                )
+            passed_refs.append(ref.strip())
+        elif entry.get("evidence_ref") is not None:
+            raise BenchError(
+                f"a pending {arm_id} gate smoke entry must not carry an "
+                "evidence_ref; record the pass explicitly or leave it pending."
+            )
+    if seen != set(expected):
+        raise BenchError(
+            f"arm {arm_id} gpu_smoke_checklist is incomplete: missing "
+            f"{sorted(set(expected) - seen)}."
+        )
+    if len(set(passed_refs)) != len(passed_refs):
+        raise BenchError(
+            f"arm {arm_id} gate evidence_ref values must be distinct per "
+            "capacity condition; a duplicated reference does not evidence "
+            "separate smoke runs."
+        )
+    all_passed = all(entry.get("status") == "passed" for entry in checklist)
+    if status == "passed" and not all_passed:
+        raise BenchError(
+            f"arm {arm_id} gate_evidence claims passed but the GPU smoke "
+            "checklist has pending entries; pending evidence is never a pass."
+        )
+    if gate_passed and not (status == "passed" and all_passed):
+        raise BenchError(
+            f"arm {arm_id} gate_passed=True requires passed gate evidence "
+            "(GPU smoke on seed 999 at cf 0.75/disabled/1.0/1.25 with "
+            "distinct evidence refs); the recorded evidence is still pending."
+        )
+    if status == "passed" and not gate_passed:
+        raise BenchError(
+            f"arm {arm_id} gate_evidence is passed but gate_passed is "
+            "false; record the gate explicitly or keep the evidence pending."
+        )
+    return passed_refs
+
+
+def _frozen_value_mismatch(actual: Any, expected: Any) -> bool:
+    """Equality-frozen check with strict numeric types.
+
+    ``1000.0 == 1000`` and ``True == 1`` in Python, so a plain ``!=``
+    would accept a float/bool histogram_bins (or gain/coeff) as the
+    frozen int/float. Numeric frozen values require the exact type.
+    """
+    if type(expected) in (int, float) and type(actual) is not type(expected):
+        return True
+    return actual != expected
+
+
 @dataclass(frozen=True)
 class ExperimentProtocol:
     """The full frozen design; serialized into every plan and run manifest."""
@@ -161,14 +482,66 @@ class ExperimentProtocol:
     token_budget: int | None
     data_manifest_sha256: str | None
     primary_outcome: str
-    bootstrap_replicates: int
-    bootstrap_seed: int
+    secondary_outcome: str = SECONDARY_OUTCOME
+    supporting_metrics: tuple[str, ...] = SUPPORTING_METRICS
+    evaluation_window: tuple[int, int] = EVALUATION_WINDOW
+    plan_kind: str = PLAN_KIND_CONFIRMATORY  # "confirmatory" | "dev" (Step 2)
+    seed_pairing: str = SEED_PAIRING_STATEMENT  # D8, equality-frozen
+    eval_interval: int = EVAL_INTERVAL  # Step 4, equality-frozen
+    eval_iters: int = EVAL_ITERS  # Step 4, equality-frozen
+    eval_data_policy: str = EVAL_DATA_POLICY  # Step 4, equality-frozen
+    primary_alpha: float = PRIMARY_ALPHA  # Step 5, equality-frozen
+    primary_hypothesis: str = PRIMARY_HYPOTHESIS  # Step 5, equality-frozen
+    stopping_rule: str = ANTI_PEEKING_STATEMENT  # Step 6, equality-frozen
+    bootstrap_replicates: int = 10000
+    bootstrap_seed: int = 0
 
     def validate(self) -> None:
+        # Every malformed payload must surface as BenchError, never as a
+        # leaked TypeError/AttributeError from a comparison or iteration
+        # over a wrongly-typed field (raw dicts reach here via from_dict
+        # and dataclasses.replace in tests/tools).
         if self.protocol_name != PROTOCOL_NAME:
             raise BenchError(f"protocol_name must be {PROTOCOL_NAME!r}.")
+        if not isinstance(self.model, ModelConfig):
+            raise BenchError("model must be a ModelConfig object.")
+        for field_name in (
+            "experts", "top_k", "moe_layers", "hidden_size", "sequence_length",
+        ):
+            value = getattr(self.model, field_name)
+            if type(value) is not int or value < 1:
+                raise BenchError(
+                    f"model {field_name} must be a positive integer "
+                    f"(strict int, not bool/float/str); got {value!r}."
+                )
         if not (1 <= self.model.top_k <= self.model.experts):
             raise BenchError("model requires 1 <= top_k <= experts.")
+        for field_name, value in (
+            ("arm_ids", self.arm_ids),
+            ("capacity_names", self.capacity_names),
+            ("seeds", self.seeds),
+            ("supporting_metrics", self.supporting_metrics),
+            ("evaluation_window", self.evaluation_window),
+        ):
+            if isinstance(value, (str, bytes)) or not isinstance(
+                value, (tuple, list)
+            ):
+                raise BenchError(
+                    f"{field_name} must be a list/tuple; got {value!r}."
+                )
+        if not isinstance(self.arm_params, Mapping):
+            raise BenchError("arm_params must be an object keyed by arm id.")
+        if any(not isinstance(key, str) for key in self.arm_params):
+            raise BenchError(
+                f"arm_params keys must be arm-id strings; got "
+                f"{list(self.arm_params)!r}."
+            )
+        if any(not isinstance(arm_id, str) for arm_id in self.arm_ids):
+            raise BenchError(f"arm_ids must be strings; got {self.arm_ids!r}.")
+        if any(not isinstance(name, str) for name in self.capacity_names):
+            raise BenchError(
+                f"capacity_names must be strings; got {self.capacity_names!r}."
+            )
         for required in REQUIRED_ARMS:
             if required not in self.arm_ids:
                 raise BenchError(
@@ -177,78 +550,183 @@ class ExperimentProtocol:
                 )
         if len(set(self.arm_ids)) != len(self.arm_ids):
             raise BenchError("duplicate arm ids in the protocol.")
+        if self.plan_kind not in PLAN_KINDS:
+            raise BenchError(
+                f"plan_kind must be one of {PLAN_KINDS}, got {self.plan_kind!r}."
+            )
+        if self.seed_pairing != SEED_PAIRING_STATEMENT:
+            raise BenchError(
+                "seed_pairing must equal the frozen D8 pairing statement: "
+                f"{SEED_PAIRING_STATEMENT!r}."
+            )
+        gate_refs_seen: dict[str, str] = {}
         for arm_id in self.arm_ids:
             spec = ARM_BY_ID.get(arm_id)
             if spec is None:
                 raise BenchError(f"unknown arm {arm_id!r}.")
+            if arm_id not in self.arm_params:
+                raise BenchError(
+                    f"arm {arm_id} parameters are missing; absent contract "
+                    "fields are never filled from frozen defaults."
+                )
+            params = self.arm_params[arm_id]
+            if not isinstance(params, Mapping):
+                raise BenchError(f"arm {arm_id} parameters must be an object.")
+            allowed_keys = set(spec.default_params)
             if spec.requires_gate:
-                params = self.arm_params.get(arm_id, {})
-                if not params.get("gate_passed", False):
+                allowed_keys.add("gate_passed")
+            unknown_keys = set(params) - allowed_keys
+            if unknown_keys:
+                raise BenchError(
+                    f"arm {arm_id} has unknown parameter keys "
+                    f"{sorted(unknown_keys, key=repr)}; allowed keys are "
+                    f"{sorted(allowed_keys, key=repr)}."
+                )
+            # Score space is equality-frozen for EVERY arm (Step 3): the
+            # comparison never mixes sigmoid arms with softmax arms.
+            if params.get("score_space") != SCORE_SPACE:
+                raise BenchError(
+                    f"arm {arm_id} score_space is frozen at {SCORE_SPACE!r}; "
+                    f"got {params.get('score_space')!r}."
+                )
+            gate_passed = params.get("gate_passed", False)
+            if type(gate_passed) is not bool:
+                raise BenchError(f"arm {arm_id} gate_passed must be a boolean.")
+            if spec.requires_gate:
+                # Every gated arm, in dev plans too: explicit pending or
+                # passed evidence; bare gate_passed is refused. Refs are
+                # distinct within an arm and across arms: one smoke run
+                # cannot evidence two methods.
+                for ref in _validate_gate_evidence(
+                    arm_id, params, gate_passed=gate_passed
+                ):
+                    if ref in gate_refs_seen:
+                        raise BenchError(
+                            f"gate evidence_ref {ref!r} is duplicated "
+                            f"across arms {gate_refs_seen[ref]} and "
+                            f"{arm_id}; refs must be distinct."
+                        )
+                    gate_refs_seen[ref] = arm_id
+            if spec.requires_gate and not gate_passed:
+                if self.plan_kind != PLAN_KIND_DEV:
                     raise BenchError(
                         f"arm {arm_id} ({spec.name}) has not passed its "
-                        "method-admission gate; it cannot enter a plan "
-                        "(comparison design section 3)."
+                        "method-admission gate; it cannot enter a "
+                        "confirmatory plan (comparison design section 3). "
+                        "A dev plan (plan_kind='dev', seed 999) may carry "
+                        "it for the gate smoke itself."
                     )
-                if arm_id == "M4":
-                    expected = {
-                        "implementation": "kimi_k3_global_histogram",
-                        "algorithm_version": "kimi_k3_report_v2",
-                        "score_space": "sigmoid",
-                        "aggregation_scope": "global_batch",
-                        "reduction_group": "pinned_tp_dp_cp",
-                        "cutoff": "top_k_plus_one_biased_score",
-                        "tie_policy": "pinned_torch_topk",
-                        "quantile_estimator": "pooled_histogram_linear_within_bin",
-                        "rank_convention": "first_bin_cdf_at_least_ceil_target",
-                        "padding_mask": "excluded_from_histogram",
-                        "bias_centering": "zero_mean",
-                        "update_interval": "global_training_step",
-                        "bias_init": "zero",
-                    }
-                    mismatched = {
-                        key: (params.get(key), value)
-                        for key, value in expected.items()
-                        if params.get(key) != value
-                    }
-                    bins = params.get("histogram_bins")
-                    if mismatched or type(bins) is not int or bins < 1:
-                        raise BenchError(
-                            "M4 gate requires the implemented Kimi QB contract "
-                            f"and a positive histogram_bins value; mismatches={mismatched}, "
-                            f"histogram_bins={bins!r}."
-                        )
-                if arm_id == "M6":
-                    expected = {
-                        "algorithm_version": "id_balancing_v2",
-                        "input_signal": "requested",
-                        "aggregation_scope": "global_training_step",
-                        "reduction_group": "pinned_tp_dp_cp",
-                        "error_definition": "(mean_count_minus_count)_over_mean_count",
-                        "derivative_gate": "previous_error_times_delta_positive",
-                        "bias_centering": "zero_mean",
-                        "empty_batch": "preserve_state",
-                        "update_interval": "global_training_step",
-                        "bias_init": "zero",
-                        "previous_error_init": "zero",
-                    }
-                    mismatched = {
-                        key: (params.get(key), value)
-                        for key, value in expected.items()
-                        if params.get(key) != value
-                    }
-                    if mismatched:
-                        raise BenchError(f"M6-R gate contract mismatch: {mismatched}.")
-                    if params.get("input_signal") != "requested":
-                        raise BenchError("M6 is selected as M6-R and must use requested counts.")
-                    if params.get("bias_init") != "zero" or params.get("previous_error_init") != "zero":
-                        raise BenchError("M6-R bias and previous-error state must initialize to zero.")
-                    gains = (params.get("integral_gain"), params.get("derivative_gain"))
-                    if any(type(gain) not in (int, float) for gain in gains):
-                        raise BenchError("M6-R gate requires frozen numeric integral_gain and derivative_gain.")
-                    if any(not math.isfinite(gain) or gain < 0 for gain in gains):
-                        raise BenchError("M6-R gains must be finite and nonnegative.")
-                    if sum(gains) == 0:
-                        raise BenchError("At least one M6-R gain must be positive.")
+            # Arm contracts are equality-frozen in dev plans too: the gate
+            # smoke must exercise exactly the frozen method, not a variant.
+            if arm_id in ("M0", "M1"):
+                if params.get("expert_bias_mode") != EXPERT_BIAS_MEASUREMENT_ONLY:
+                    raise BenchError(
+                        f"arm {arm_id} expert_bias_mode is frozen at "
+                        f"{EXPERT_BIAS_MEASUREMENT_ONLY!r} (zero-init bias "
+                        "for telemetry, never updated)."
+                    )
+            if arm_id == "M1":
+                expected_m1 = {
+                    "aux_loss_coeff": AUX_LOSS_COEFF,
+                    "load_balancing_type": "aux_loss",
+                    "aux_loss_scope": AUX_LOSS_SCOPE,
+                }
+                mismatched = {
+                    key: (params.get(key), value)
+                    for key, value in expected_m1.items()
+                    if _frozen_value_mismatch(params.get(key), value)
+                }
+                if mismatched:
+                    raise BenchError(
+                        "M1 gate requires the frozen Switch aux-loss "
+                        f"contract (coeff {AUX_LOSS_COEFF}, per-microbatch "
+                        f"scope); mismatches={mismatched}."
+                    )
+            if arm_id == "M4":
+                expected = {
+                    "implementation": "kimi_k3_global_histogram",
+                    "algorithm_version": "kimi_k3_report_v2",
+                    "score_space": SCORE_SPACE,
+                    "bias_space": QB_BIAS_SPACE,
+                    "mixture_weights": "unbiased_sigmoid_scores",
+                    "aggregation_scope": "global_batch",
+                    "reduction_group": "pinned_tp_dp_cp",
+                    "cutoff": "top_k_plus_one_biased_score",
+                    "required_bias_definition": (
+                        "top_k_plus_one_biased_score_cutoff_minus_sigmoid_score"
+                    ),
+                    "tie_policy": "pinned_torch_topk",
+                    "quantile_estimator": "pooled_histogram_linear_within_bin",
+                    "rank_convention": "first_bin_cdf_at_least_ceil_target",
+                    "padding_mask": "excluded_from_histogram",
+                    "bias_centering": "zero_mean",
+                    "update_interval": "global_training_step",
+                    "histogram_bins": QB_HISTOGRAM_BINS,
+                    "histogram_bounds": (
+                        "current_bias_min_minus_1_to_current_bias_max_plus_1"
+                    ),
+                    "histogram_bin_width": (
+                        "(bias_max_minus_bias_min_plus_2)_over_histogram_bins"
+                    ),
+                    "histogram_scope": "pooled_global_batch_tp_dp_cp",
+                    "bias_init": "zero",
+                }
+                mismatched = {
+                    key: (params.get(key), value)
+                    for key, value in expected.items()
+                    if _frozen_value_mismatch(params.get(key), value)
+                }
+                if mismatched:
+                    raise BenchError(
+                        "M4 gate requires the frozen Kimi QB contract "
+                        f"(sigmoid bias space, pooled global histogram, "
+                        f"{QB_HISTOGRAM_BINS} bins); mismatches={mismatched}."
+                    )
+            if arm_id == "M6":
+                expected = {
+                    "algorithm_version": "id_balancing_v2",
+                    "input_signal": "requested",
+                    "score_space": SCORE_SPACE,
+                    "bias_space": QB_BIAS_SPACE,
+                    "aggregation_scope": "global_training_step",
+                    "reduction_group": "pinned_tp_dp_cp",
+                    "error_definition": "(mean_count_minus_count)_over_mean_count",
+                    "derivative_gate": "previous_error_times_delta_positive",
+                    "bias_centering": "zero_mean",
+                    "empty_batch": "preserve_state",
+                    "update_interval": "global_training_step",
+                    "integral_gain": ID_INTEGRAL_GAIN,
+                    "derivative_gain": ID_DERIVATIVE_GAIN,
+                    "bias_init": "zero",
+                    "previous_error_init": "zero",
+                    "checkpoint_state": "persistent_previous_error_buffer_fp32",
+                }
+                mismatched = {
+                    key: (params.get(key), value)
+                    for key, value in expected.items()
+                    if _frozen_value_mismatch(params.get(key), value)
+                }
+                if mismatched:
+                    raise BenchError(
+                        "M6-R gate requires the frozen requested-signal "
+                        f"contract (Ki=Kd={ID_INTEGRAL_GAIN} in sigmoid "
+                        f"score space); mismatches={mismatched}."
+                    )
+        # M2/M3 bias contract is equality-frozen (not merely identical to
+        # each other): rate 0.001, zero init, strict float type.
+        for arm_id in (MATCHED_ARM, PRIMARY_ARM):
+            params = self.arm_params[arm_id]
+            rate = params.get("bias_update_rate")
+            if type(rate) is not float or rate != BIAS_UPDATE_RATE:
+                raise BenchError(
+                    f"arm {arm_id} bias_update_rate is frozen at "
+                    f"{BIAS_UPDATE_RATE} (a float); got {rate!r}."
+                )
+            if params.get("bias_init") != BIAS_INIT:
+                raise BenchError(
+                    f"arm {arm_id} bias_init is frozen at {BIAS_INIT!r}; "
+                    f"got {params.get('bias_init')!r}."
+                )
         # The matched pair must share parameters exactly.
         if self.arm_params.get(MATCHED_ARM) != self.arm_params.get(PRIMARY_ARM):
             raise BenchError(
@@ -257,7 +735,10 @@ class ExperimentProtocol:
             )
         unknown_params = set(self.arm_params) - set(self.arm_ids)
         if unknown_params:
-            raise BenchError(f"parameters given for unknown arms: {sorted(unknown_params)}.")
+            raise BenchError(
+                "parameters given for unknown arms: "
+                f"{sorted(unknown_params, key=repr)}."
+            )
         if not self.capacity_names:
             raise BenchError("at least one capacity condition is required.")
         unknown = [name for name in self.capacity_names if name not in CAPACITY_BY_NAME]
@@ -271,46 +752,229 @@ class ExperimentProtocol:
             )
         if not self.seeds:
             raise BenchError("at least one seed is required.")
-        if len(set(self.seeds)) != len(self.seeds):
-            raise BenchError("seeds must be unique.")
         if any(type(seed) is not int or seed < 0 for seed in self.seeds):
             raise BenchError("seeds must be nonnegative integers.")
+        if len(set(self.seeds)) != len(self.seeds):
+            raise BenchError("seeds must be unique.")
+        if self.plan_kind == PLAN_KIND_CONFIRMATORY and DEV_SEED in self.seeds:
+            raise BenchError(
+                f"seed {DEV_SEED} is reserved for development; a "
+                "confirmatory plan must not contain it. Use "
+                "plan_kind='dev' for seed-999 smoke/development plans."
+            )
+        if self.plan_kind == PLAN_KIND_DEV and tuple(self.seeds) != (DEV_SEED,):
+            raise BenchError(
+                f"a dev plan uses the reserved dev seed only: seeds must "
+                f"be ({DEV_SEED},), got {tuple(self.seeds)}."
+            )
         if self.seed_provenance not in ("dev-default", "power-calculated"):
             raise BenchError(
                 "seed_provenance must be 'dev-default' or 'power-calculated'."
             )
-        if self.token_budget is not None and self.token_budget < 1:
-            raise BenchError("token_budget must be null or a positive integer.")
-        if self.bootstrap_replicates < 1:
-            raise BenchError("bootstrap_replicates must be positive.")
+        if self.token_budget is not None and (
+            type(self.token_budget) is not int or self.token_budget < 1
+        ):
+            raise BenchError(
+                "token_budget must be null or a positive integer "
+                f"(strict int, not bool/float/str); got {self.token_budget!r}."
+            )
+        if (
+            self.token_budget is not None
+            and self.token_budget < self.model.sequence_length
+        ):
+            # Sanity floor: the budget must cover at least one full
+            # sequence (train_samples = token_budget // sequence_length
+            # would otherwise be 0 and no global batch could ever run).
+            raise BenchError(
+                f"token_budget {self.token_budget} is below one sequence "
+                f"({self.model.sequence_length} tokens); it cannot form "
+                "even a single training sample/global batch."
+            )
+        if self.data_manifest_sha256 is not None and not (
+            isinstance(self.data_manifest_sha256, str)
+            and len(self.data_manifest_sha256) == 64
+            and all(c in "0123456789abcdef" for c in self.data_manifest_sha256)
+        ):
+            raise BenchError(
+                "data_manifest_sha256 must be null or a 64-character "
+                f"lowercase sha256 hex digest; got {self.data_manifest_sha256!r}."
+            )
+        if type(self.bootstrap_replicates) is not int or (
+            self.bootstrap_replicates < 100
+        ):
+            raise BenchError(
+                "bootstrap_replicates must be a strict integer >= 100 "
+                f"(not bool/float/str); got {self.bootstrap_replicates!r}."
+            )
+        if type(self.bootstrap_seed) is not int or self.bootstrap_seed < 0:
+            raise BenchError(
+                "bootstrap_seed must be a nonnegative strict integer "
+                f"(not bool/float/str); got {self.bootstrap_seed!r}."
+            )
+        if self.primary_outcome != PRIMARY_OUTCOME:
+            raise BenchError(
+                f"primary_outcome must be {PRIMARY_OUTCOME!r} (Step 1 freeze); "
+                f"got {self.primary_outcome!r}."
+            )
+        if self.secondary_outcome != SECONDARY_OUTCOME:
+            raise BenchError(f"secondary_outcome must be {SECONDARY_OUTCOME!r}.")
+        if tuple(self.supporting_metrics) != SUPPORTING_METRICS:
+            raise BenchError(
+                "supporting_metrics must equal the frozen Step 1 metric set "
+                f"{SUPPORTING_METRICS}."
+            )
+        if tuple(self.evaluation_window) != EVALUATION_WINDOW or any(
+            type(v) is not int for v in self.evaluation_window
+        ):
+            raise BenchError(
+                f"evaluation_window is frozen at {EVALUATION_WINDOW} "
+                f"(Step 1); got {self.evaluation_window!r}."
+            )
+        # Steps 4-6 freezes, strict types (50.0/True must not pass as 50).
+        for field_name, expected in (
+            ("eval_interval", EVAL_INTERVAL),
+            ("eval_iters", EVAL_ITERS),
+            ("eval_data_policy", EVAL_DATA_POLICY),
+            ("primary_alpha", PRIMARY_ALPHA),
+            ("primary_hypothesis", PRIMARY_HYPOTHESIS),
+            ("stopping_rule", ANTI_PEEKING_STATEMENT),
+        ):
+            actual = getattr(self, field_name)
+            if _frozen_value_mismatch(actual, expected):
+                raise BenchError(
+                    f"{field_name} is frozen at {expected!r} "
+                    f"(Steps 4-6); got {actual!r}."
+                )
 
     @property
     def complete(self) -> bool:
-        """A protocol is complete when no frozen-value placeholder remains
-        (the same rule as the dataset manifest, protocol section 8)."""
+        """Confirmatory-complete: the full frozen design, nothing subset.
+
+        Requires ALL of: confirmatory plan kind; exactly the frozen seed
+        set ``CONFIRMATORY_SEEDS``; all four capacity conditions
+        (disabled, 1.25, 1.0, 0.75); a positive-integer token budget; a
+        sha256-hex data-manifest digest; power-calculated seed
+        provenance; and a protocol that validates (which equality-
+        freezes the M2/M3 bias contract and every gated arm's evidence).
+        Subset plans may exist for smokes/wiring, but are never complete
+        and never confirmatory-complete; a dev plan is never complete.
+        """
+        try:
+            self.validate()
+        except (BenchError, TypeError, ValueError, AttributeError, KeyError):
+            # Malformed types are never complete; validate() is
+            # written to raise BenchError, this is the fail-closed net.
+            return False
         return (
-            self.token_budget is not None
+            self.plan_kind == PLAN_KIND_CONFIRMATORY
+            and set(self.seeds) == set(CONFIRMATORY_SEEDS)
+            and len(self.seeds) == len(CONFIRMATORY_SEEDS)
+            and set(self.capacity_names)
+            == {condition.name for condition in CAPACITY_CONDITIONS}
+            and len(self.capacity_names) == len(CAPACITY_CONDITIONS)
+            and type(self.token_budget) is int
+            and self.token_budget >= 1
             and self.data_manifest_sha256 is not None
             and self.seed_provenance == "power-calculated"
         )
 
     def to_dict(self) -> dict:
-        return dataclasses.asdict(self)
+        payload = dataclasses.asdict(self)
+        # Serialized form is JSON-shaped: sequence fields are lists,
+        # matching from_dict's list-only contract (dataclass fields
+        # themselves stay tuples). Canonical-JSON hashing is
+        # unaffected (tuples already serialized as arrays).
+        for field_name in (
+            "arm_ids",
+            "capacity_names",
+            "seeds",
+            "supporting_metrics",
+            "evaluation_window",
+        ):
+            value = payload.get(field_name)
+            if isinstance(value, tuple):
+                payload[field_name] = list(value)
+        return payload
 
     @classmethod
-    def from_dict(cls, obj: Mapping[str, Any]) -> "ExperimentProtocol":
+    def from_dict(cls, obj: Mapping[str, Any]) -> ExperimentProtocol:
         return _protocol_from_dict(obj)
 
 
 def _protocol_from_dict(obj: Mapping[str, Any]) -> ExperimentProtocol:
+    if not isinstance(obj, Mapping):
+        raise BenchError(
+            f"ExperimentProtocol payload must be an object; got {obj!r}."
+        )
+    # Serialized sequence fields are list-only: a string would
+    # iterate into characters, a dict into keys, and a tuple is not
+    # the JSON form to_dict emits. Reject before any conversion or
+    # legacy migration touches them.
+    for field_name in (
+        "arm_ids",
+        "capacity_names",
+        "seeds",
+        "supporting_metrics",
+        "evaluation_window",
+    ):
+        if field_name in obj and type(obj[field_name]) is not list:
+            raise BenchError(
+                f"ExperimentProtocol.{field_name} must be a list in "
+                f"the serialized protocol; got {obj[field_name]!r}."
+            )
+    if "arm_params" in obj and not isinstance(obj["arm_params"], Mapping):
+        raise BenchError("ExperimentProtocol.arm_params must be an object.")
     expected = {f.name for f in dataclasses.fields(ExperimentProtocol)}
     unknown = set(obj) - expected
-    missing = expected - set(obj)
+    legacy_optional = {
+        "secondary_outcome",
+        "supporting_metrics",
+        "evaluation_window",
+        "plan_kind",
+        "seed_pairing",
+        # Steps 4-6 fields: pre-freeze plans migrate to the frozen
+        # values (raw payload is hash-checked in load_plan first, so
+        # an edited legacy plan still rejects).
+        "eval_interval",
+        "eval_iters",
+        "eval_data_policy",
+        "primary_alpha",
+        "primary_hypothesis",
+        "stopping_rule",
+    }
+    missing = expected - set(obj) - legacy_optional
     if unknown or missing:
         raise BenchError(
-            f"ExperimentProtocol: unknown keys {sorted(unknown)}, missing {sorted(missing)}."
+            f"ExperimentProtocol: unknown keys {sorted(unknown, key=repr)}, "
+            f"missing {sorted(missing, key=repr)}."
         )
     payload = dict(obj)
+    # Backward compatibility: pre-Step-1 plans lack the outcome-hierarchy
+    # fields and carry the old NLL primary. Migrate explicitly.
+    # load_plan hash-checks the RAW legacy payload before migration, so
+    # unedited legacy plans load and edited ones are rejected.
+    payload.setdefault("secondary_outcome", SECONDARY_OUTCOME)
+    payload.setdefault("supporting_metrics", SUPPORTING_METRICS)
+    payload.setdefault("evaluation_window", EVALUATION_WINDOW)
+    if payload.get("primary_outcome") == "validation_nll_at_fixed_token_budget":
+        payload["primary_outcome"] = PRIMARY_OUTCOME
+    # Step 2 migration: pre-Step-2 plans have no plan_kind/seed_pairing.
+    # A legacy plan containing the now-reserved dev seed migrates to an
+    # explicitly marked dev plan (its outcomes stay out of confirmatory
+    # estimates); any other legacy plan migrates to confirmatory.
+    if "plan_kind" not in payload:
+        legacy_seeds = payload.get("seeds") or ()
+        payload["plan_kind"] = (
+            PLAN_KIND_DEV if DEV_SEED in legacy_seeds else PLAN_KIND_CONFIRMATORY
+        )
+    payload.setdefault("seed_pairing", SEED_PAIRING_STATEMENT)
+    # NO arm-parameter migration: absent/None contract fields are never
+    # filled from frozen defaults — not for gated arms, not for
+    # score_space/expert_bias_mode, not for the M2/M3 bias contract.
+    # Filling them would manufacture compliance the legacy plan never
+    # recorded. A legacy gated/confirmatory payload missing contract
+    # fields therefore fails validate() explicitly (callers validate
+    # after from_dict; load_plan always does).
     try:
         model_payload = payload["model"]
         if not isinstance(model_payload, dict):
@@ -319,13 +983,16 @@ def _protocol_from_dict(obj: Mapping[str, Any]) -> ExperimentProtocol:
         model_keys = set(model_payload)
         if model_keys != model_fields:
             raise BenchError(
-                f"ExperimentProtocol.model: unknown keys {sorted(model_keys - model_fields)}, "
-                f"missing keys {sorted(model_fields - model_keys)}."
+                f"ExperimentProtocol.model: unknown keys "
+                f"{sorted(model_keys - model_fields, key=repr)}, "
+                f"missing keys {sorted(model_fields - model_keys, key=repr)}."
             )
         payload["model"] = ModelConfig(**model_payload)
         payload["arm_ids"] = tuple(payload["arm_ids"])
         payload["capacity_names"] = tuple(payload["capacity_names"])
         payload["seeds"] = tuple(payload["seeds"])
+        payload["supporting_metrics"] = tuple(payload["supporting_metrics"])
+        payload["evaluation_window"] = tuple(payload["evaluation_window"])
         return ExperimentProtocol(**payload)
     except BenchError:
         raise
@@ -335,7 +1002,8 @@ def _protocol_from_dict(obj: Mapping[str, Any]) -> ExperimentProtocol:
 
 def default_protocol(
     *,
-    seeds: tuple[int, ...] = (17, 18, 19, 20, 21),
+    seeds: tuple[int, ...] | None = None,
+    plan_kind: str = PLAN_KIND_CONFIRMATORY,
     arm_ids: tuple[str, ...] | None = None,
     capacity_names: tuple[str, ...] = tuple(c.name for c in CAPACITY_CONDITIONS),
     token_budget: int | None = None,
@@ -344,25 +1012,83 @@ def default_protocol(
     bootstrap_replicates: int = 10000,
     bootstrap_seed: int = 0,
     gated_arms: tuple[str, ...] = (),
+    gate_evidence: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ExperimentProtocol:
     """Build a protocol with the design defaults (section 3 candidate lineup).
 
+    Seeds default to the single frozen source: ``CONFIRMATORY_SEEDS`` for a
+    confirmatory plan, ``(DEV_SEED,)`` for an explicitly marked dev plan.
+
     The default arm lineup is the UNGATED arms only (M0, M2, M3): gated
-    arms cannot enter a plan until their method-admission gate is recorded
-    as passed, so a default that included them could never validate (and
-    ``bench plan`` with no ``--arms`` could never produce a plan).
-    ``gated_arms`` sets the serialized ``gate_passed`` status for a method.
-    This helper does not verify or attach the required gate evidence; callers
-    must not set it until the comparison-design evidence has been reviewed.
+    arms cannot enter a confirmatory plan until their method-admission
+    gate is recorded as passed, so a default that included them could
+    never validate (and ``bench plan`` with no ``--arms`` could never
+    produce a plan). A dev plan may carry gated arms before their gate
+    passes — that is how the gate smoke itself is run — and is never
+    complete. ``gated_arms`` sets the serialized ``gate_passed`` status;
+    for EVERY gated arm validate() additionally requires passed
+    ``gate_evidence`` (the seed-999 GPU smoke checklist with distinct
+    evidence refs), so no gate can be recorded on pending evidence or
+    as a bare self-declaration.
     """
+    # Malformed constructor inputs raise BenchError, never a leaked
+    # TypeError/KeyError from tuple()/dict indexing below.
+    for field_name, value in (
+        ("seeds", seeds),
+        ("arm_ids", arm_ids),
+        ("capacity_names", capacity_names),
+        ("gated_arms", gated_arms),
+    ):
+        if value is not None and (
+            isinstance(value, (str, bytes))
+            or not isinstance(value, (tuple, list))
+        ):
+            raise BenchError(
+                f"default_protocol {field_name} must be a tuple/list; "
+                f"got {value!r}."
+            )
+    if gate_evidence is not None and not isinstance(gate_evidence, Mapping):
+        raise BenchError("default_protocol gate_evidence must be an object.")
+    if seeds is None:
+        seeds = (DEV_SEED,) if plan_kind == PLAN_KIND_DEV else CONFIRMATORY_SEEDS
     if arm_ids is None:
         arm_ids = tuple(spec.id for spec in ARM_SPECS if not spec.requires_gate)
+    for arm_id in arm_ids:
+        if not isinstance(arm_id, str) or arm_id not in ARM_BY_ID:
+            raise BenchError(f"unknown arm {arm_id!r}.")
+    for name in capacity_names:
+        if not isinstance(name, str):
+            raise BenchError(f"capacity_names must be strings; got {name!r}.")
     arm_params = {
-        arm_id: dict(ARM_BY_ID[arm_id].default_params) for arm_id in arm_ids
+        arm_id: copy.deepcopy(dict(ARM_BY_ID[arm_id].default_params))
+        for arm_id in arm_ids
     }
+    for arm_id, evidence in (gate_evidence or {}).items():
+        if not isinstance(arm_id, str):
+            raise BenchError(
+                f"gate_evidence keys must be arm-id strings; got {arm_id!r}."
+            )
+        if not isinstance(evidence, Mapping):
+            raise BenchError(
+                f"gate evidence for arm {arm_id!r} must be an object."
+            )
+        if arm_id not in arm_params or not ARM_BY_ID[arm_id].requires_gate:
+            raise BenchError(
+                f"cannot record gate evidence for unknown/ungated arm {arm_id!r}."
+            )
+        arm_params[arm_id]["gate_evidence"] = copy.deepcopy(dict(evidence))
     for arm_id in gated_arms:
-        if arm_id not in arm_params:
-            raise BenchError(f"cannot record a gate for unknown arm {arm_id!r}.")
+        # Element type first: an unhashable/non-string element must
+        # surface as BenchError, never a leaked TypeError from the
+        # membership test below.
+        if not isinstance(arm_id, str):
+            raise BenchError(
+                f"gated_arms must be arm-id strings; got {arm_id!r}."
+            )
+        if arm_id not in arm_params or not ARM_BY_ID[arm_id].requires_gate:
+            raise BenchError(
+                f"cannot record a gate for unknown/ungated arm {arm_id!r}."
+            )
         arm_params[arm_id]["gate_passed"] = True
     protocol = ExperimentProtocol(
         protocol_name=PROTOCOL_NAME,
@@ -374,7 +1100,8 @@ def default_protocol(
         seed_provenance=seed_provenance,
         token_budget=token_budget,
         data_manifest_sha256=data_manifest_sha256,
-        primary_outcome="validation_nll_at_fixed_token_budget",
+        primary_outcome=PRIMARY_OUTCOME,
+        plan_kind=plan_kind,
         bootstrap_replicates=bootstrap_replicates,
         bootstrap_seed=bootstrap_seed,
     )
@@ -402,26 +1129,96 @@ class RunCell:
         return dataclasses.asdict(self)
 
     @classmethod
-    def from_dict(cls, obj: Mapping[str, Any]) -> "RunCell":
+    def from_dict(cls, obj: Mapping[str, Any]) -> RunCell:
+        if not isinstance(obj, Mapping):
+            raise BenchError(f"RunCell payload must be an object; got {obj!r}.")
         try:
             cell = cls(**obj)
         except TypeError as exc:
             raise BenchError(f"RunCell payload is malformed: {exc}") from exc
         if type(cell.seed) is not int or cell.seed < 0:
-            raise BenchError(f"RunCell seed must be a nonnegative integer.")
+            raise BenchError("RunCell seed must be a nonnegative integer.")
         if not isinstance(cell.cell_id, str) or not cell.cell_id:
             raise BenchError("RunCell cell_id must be a non-empty string.")
+        if not isinstance(cell.arm_id, str) or cell.arm_id not in ARM_BY_ID:
+            raise BenchError(f"RunCell arm_id {cell.arm_id!r} is unknown.")
+        condition = (
+            CAPACITY_BY_NAME.get(cell.capacity_name)
+            if isinstance(cell.capacity_name, str)
+            else None
+        )
+        if condition is None:
+            raise BenchError(
+                f"RunCell capacity_name {cell.capacity_name!r} is unknown."
+            )
+        # Strict type: reject bool/int for a float capacity factor.
+        if condition.factor is None:
+            factor_ok = cell.capacity_factor is None
+        else:
+            factor_ok = (
+                type(cell.capacity_factor) is float
+                and cell.capacity_factor == condition.factor
+            )
+        if not factor_ok:
+            raise BenchError(
+                f"RunCell capacity_factor for {cell.capacity_name!r} must "
+                f"be {condition.factor!r}, got {cell.capacity_factor!r}."
+            )
+        expected_primary = (
+            cell.arm_id in (PRIMARY_ARM, MATCHED_ARM)
+            and condition.factor == PRIMARY_CAPACITY
+        )
+        if type(cell.is_primary_cell) is not bool or (
+            cell.is_primary_cell != expected_primary
+        ):
+            raise BenchError(
+                "RunCell is_primary_cell disagrees with its arm/capacity."
+            )
         return cell
 
 
-def plan_matrix(protocol: ExperimentProtocol) -> tuple[RunCell, ...]:
+def plan_matrix(
+    protocol: ExperimentProtocol, *, protocol_hash: str | None = None
+) -> tuple[RunCell, ...]:
     """Deterministically expand the protocol into run cells.
 
     Cell identity is the sha256 of (protocol hash, arm, capacity, seed),
     truncated to 16 hex chars: the same protocol always produces the same
     cells, on every machine, in the same order.
     """
-    protocol_hash = protocol_hash_of(protocol)
+    if not isinstance(protocol, ExperimentProtocol):
+        raise BenchError(
+            f"plan_matrix requires an ExperimentProtocol; got {protocol!r}."
+        )
+    # No full validate() here: legacy-plan reconstruction expands a
+    # protocol that load_plan will then reject. Only the structural
+    # types expansion itself consumes are guarded, as BenchError.
+    for field_name in ("arm_ids", "capacity_names", "seeds"):
+        value = getattr(protocol, field_name)
+        if isinstance(value, (str, bytes)) or not isinstance(
+            value, (tuple, list)
+        ):
+            raise BenchError(
+                f"protocol {field_name} must be a list/tuple; got {value!r}."
+            )
+    for name in protocol.capacity_names:
+        if not isinstance(name, str) or name not in CAPACITY_BY_NAME:
+            raise BenchError(f"unknown capacity condition {name!r}.")
+    # Element validation for the other two expansion axes, same
+    # fail-closed rule: unknown/non-string arms and non-strict-int
+    # seeds (bool/float/str/list/None, negative) must not expand into
+    # cells whose identities launder a malformed protocol.
+    for arm_id in protocol.arm_ids:
+        if not isinstance(arm_id, str) or arm_id not in ARM_BY_ID:
+            raise BenchError(f"unknown arm {arm_id!r}.")
+    for seed in protocol.seeds:
+        if type(seed) is not int or seed < 0:
+            raise BenchError(
+                "seeds must be nonnegative strict integers "
+                f"(not bool/float/str); got {seed!r}."
+            )
+    if protocol_hash is None:
+        protocol_hash = protocol_hash_of(protocol)
     cells: list[RunCell] = []
     for arm_id in protocol.arm_ids:
         for capacity_name in protocol.capacity_names:
@@ -470,9 +1267,16 @@ PLAN_FILENAME = "plan.json"
 
 def write_plan(protocol: ExperimentProtocol, out_path) -> dict:
     """Write the reviewable plan; refuses to overwrite an existing plan."""
+    if not isinstance(protocol, ExperimentProtocol):
+        raise BenchError(
+            f"write_plan requires an ExperimentProtocol; got {protocol!r}."
+        )
     protocol.validate()
     cells = plan_matrix(protocol)
     plan = {
+        # Explicit top-level marking: a dev plan is visibly dev without
+        # opening the protocol payload; load_plan cross-checks it.
+        "plan_kind": protocol.plan_kind,
         "protocol": protocol.to_dict(),
         "protocol_hash": protocol_hash_of(protocol),
         "complete": protocol.complete,
@@ -495,18 +1299,38 @@ def write_plan(protocol: ExperimentProtocol, out_path) -> dict:
 def load_plan(path) -> dict:
     """Load a plan and re-derive its matrix to verify determinism."""
     plan = jsonlio.read_json(path)
+    if not isinstance(plan, Mapping):
+        raise BenchError(f"plan at {path} must be a JSON object.")
     for required in ("protocol", "protocol_hash", "cells", "cell_count"):
         if required not in plan:
             raise BenchError(f"plan at {path} is missing {required!r}.")
-    protocol = _protocol_from_dict(plan["protocol"])
-    protocol.validate()
-    recomputed_hash = protocol_hash_of(protocol)
-    if recomputed_hash != plan["protocol_hash"]:
+    if not isinstance(plan["protocol"], Mapping):
+        raise BenchError(f"plan at {path} protocol must be an object.")
+    if not isinstance(plan["protocol_hash"], str):
+        raise BenchError(f"plan at {path} protocol_hash must be a string.")
+    if type(plan["cells"]) is not list:
+        raise BenchError(f"plan at {path} cells must be a list.")
+    if type(plan["cell_count"]) is not int:
+        raise BenchError(f"plan at {path} cell_count must be an integer.")
+    # Hash-check the RAW payload first: a legacy (pre-Step-1) plan's stored
+    # hash covers its legacy protocol dict, so it must verify before the
+    # outcome-hierarchy migration rewrites fields. Edited payloads of any
+    # vintage fail here.
+    raw_hash = hashing.sha256_text(jsonlio.dumps_json_canonical(plan["protocol"]))
+    if raw_hash != plan["protocol_hash"]:
         raise BenchError(
             "plan protocol hash does not match its protocol payload; the plan "
             "file was edited or is corrupt."
         )
-    recomputed_cells = plan_matrix(protocol)
+    protocol = _protocol_from_dict(plan["protocol"])
+    protocol.validate()
+    if "plan_kind" in plan and plan["plan_kind"] != protocol.plan_kind:
+        raise BenchError(
+            "plan plan_kind marking disagrees with its protocol payload; "
+            "the plan file was edited or is corrupt."
+        )
+    # Cells were expanded under the stored (possibly legacy) protocol hash.
+    recomputed_cells = plan_matrix(protocol, protocol_hash=plan["protocol_hash"])
     stored_cells = [RunCell.from_dict(cell) for cell in plan["cells"]]
     if stored_cells != list(recomputed_cells):
         raise BenchError(
@@ -515,4 +1339,10 @@ def load_plan(path) -> dict:
         )
     if plan["cell_count"] != len(stored_cells):
         raise BenchError("plan cell_count disagrees with the cells list.")
+    plan = dict(plan)
+    plan["protocol"] = protocol.to_dict()
+    plan["plan_kind"] = protocol.plan_kind
+    # Completeness is re-derived after migration: a legacy plan that
+    # migrates to dev is never complete, whatever it claimed.
+    plan["complete"] = protocol.complete
     return plan

@@ -27,10 +27,13 @@ from moe_bench.data.errors import BenchError
 class FakeRouterConfig:
     num_moe_experts: int = 4
     moe_router_topk: int = 2
-    moe_router_load_balancing_type: str = "aux_loss"
+    moe_router_load_balancing_type: str = "none"
     moe_router_score_function: str = "sigmoid"
     moe_router_enable_expert_bias: bool = False
-    moe_router_bias_update_rate: float = 0.01
+    # Native bias update disabled by default; signed-bias arms
+    # (admitted/requested) pass the frozen 0.001 explicitly.
+    moe_router_bias_update_rate: float = 0.0
+    moe_aux_loss_coeff: float = 0.0
     moe_expert_capacity_factor: float | None = None
     moe_token_drop_policy: str = "probs"
     moe_pad_expert_input_to_capacity: bool = False
@@ -126,7 +129,12 @@ def _install_fake_megatron(monkeypatch, tmp_path: Path):
             self.is_hash_layer = False
             self.frozen_expert_bias = False
             self.router_replay = None
+            # Pinned semantics: layer_number is 1-indexed (first
+            # transformer layer); adapter emits layer_id 0 for it.
             self.layer_number = 1
+            # A real parameter so D8 initial-weight capture has state to
+            # checksum (buffers alone are excluded by design).
+            self.gate_weight = torch.nn.Parameter(torch.zeros(2, 2))
             if config.moe_router_enable_expert_bias:
                 self.register_buffer(
                     "local_tokens_per_expert",
@@ -295,6 +303,8 @@ def _install_fake_megatron(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(adapter, "_PENDING_RECORDS", [])
     monkeypatch.setattr(adapter, "_IN_OPTIMIZER_STEP", False)
     monkeypatch.setattr(adapter, "_UPDATE_COUNTER", {"step": 0})
+    monkeypatch.setattr(adapter, "_FIRST_BATCH_HASH", None)
+    monkeypatch.setattr(adapter, "_PAIRING_WRITTEN", False)
     monkeypatch.setattr(adapter.atexit, "register", lambda fn: None)
 
     return types.SimpleNamespace(
@@ -321,6 +331,8 @@ def _setup_env(monkeypatch, fake_root: Path, tel_dir: Path, arm: str, **extra: s
         "MOE_BENCH_QB_HISTOGRAM_BINS",
         "MOE_BENCH_ID_INTEGRAL_GAIN",
         "MOE_BENCH_ID_DERIVATIVE_GAIN",
+        "MOE_BENCH_PLAN_KIND",
+        "MOE_BENCH_AUX_LOSS_COEFF",
     ):
         if key not in env:
             monkeypatch.delenv(key, raising=False)
@@ -331,7 +343,7 @@ def _setup_env(monkeypatch, fake_root: Path, tel_dir: Path, arm: str, **extra: s
 def test_m4_qb_adapter_unbiased_weights_microbatch_accumulation_and_no_drop(monkeypatch, tmp_path):
     tel_dir = tmp_path / "tel_qb"
     fake = _install_fake_megatron(monkeypatch, tmp_path)
-    _setup_env(monkeypatch, fake.root, tel_dir, "qb", MOE_BENCH_QB_HISTOGRAM_BINS="200")
+    _setup_env(monkeypatch, fake.root, tel_dir, "qb", MOE_BENCH_QB_HISTOGRAM_BINS="1000")
     adapter.install()
 
     cfg = FakeRouterConfig(num_moe_experts=4, moe_router_topk=2, moe_expert_capacity_factor=None)
@@ -373,19 +385,26 @@ def test_m4_qb_adapter_unbiased_weights_microbatch_accumulation_and_no_drop(monk
     rows = list(iter_telemetry(tel_dir / "rank00000.jsonl"))
     assert len(rows) == 1
     row = rows[0]
-    assert row["schema_version"] == 2
+    assert row["schema_version"] == 3
     assert row["controller_input"] == "score_margin"
     assert row["requested_counts"] == row["admitted_counts"]
     assert row["dropped_total"] == 0
     assert row["controller_metrics"]["controller"] == "kimi_qb"
     assert row["controller_metrics"]["global_valid_tokens"] == 4
+    assert row["controller_metrics"]["score_space"] == "sigmoid"
+    assert row["controller_metrics"]["bias_space"] == (
+        "sigmoid_score_plus_bias_selection_only"
+    )
+    assert row["controller_metrics"]["histogram_scope"] == (
+        "pooled_global_batch_tp_dp_cp"
+    )
     assert row["controller_metrics"]["optimizer_update_applied"] is True
 
 
 def test_m4_qb_adapter_rejects_unsupported_modes(monkeypatch, tmp_path):
     tel_dir = tmp_path / "tel_qb_bad"
     fake = _install_fake_megatron(monkeypatch, tmp_path)
-    _setup_env(monkeypatch, fake.root, tel_dir, "qb", MOE_BENCH_QB_HISTOGRAM_BINS="100")
+    _setup_env(monkeypatch, fake.root, tel_dir, "qb", MOE_BENCH_QB_HISTOGRAM_BINS="1000")
     adapter.install()
 
     logits = torch.zeros(2, 4)
@@ -397,8 +416,10 @@ def test_m4_qb_adapter_rejects_unsupported_modes(monkeypatch, tmp_path):
         ({"moe_router_force_load_balancing": True}, "forced"),
     ):
         cfg = FakeRouterConfig(**bad_kwargs)
-        router = fake.router_mod.TopKRouter(cfg)
+        # Score-function drift is now caught at construction against the
+        # actual config; other modes at routing. Either is fail-closed.
         with pytest.raises(RuntimeError, match=match):
+            router = fake.router_mod.TopKRouter(cfg)
             router.routing(logits)
 
 
@@ -410,14 +431,20 @@ def test_m6_id_requested_uses_pre_drop_counts_keeps_fp32_and_skips_frozen_eval(m
         fake.root,
         tel_dir,
         "id_requested",
-        MOE_BENCH_ID_INTEGRAL_GAIN="0.01",
-        MOE_BENCH_ID_DERIVATIVE_GAIN="0.02",
+        MOE_BENCH_ID_INTEGRAL_GAIN="0.006",
+        MOE_BENCH_ID_DERIVATIVE_GAIN="0.006",
     )
     adapter.install()
 
     cfg = FakeRouterConfig(num_moe_experts=4, moe_router_topk=2, moe_expert_capacity_factor=0.75)
     router = fake.router_mod.TopKRouter(cfg)
     assert getattr(router._moe_bench_id_previous_error, "keep_in_fp32", False) is True
+    # Worsening-gate state initializes to exactly zero and is checkpoint
+    # state (persistent buffer) from construction.
+    assert torch.equal(router._moe_bench_id_previous_error, torch.zeros(4))
+    assert torch.equal(
+        router.state_dict()["_moe_bench_id_previous_error"], torch.zeros(4)
+    )
 
     # Simulate Float16Module conversion to fp16: _moe_bench_id_previous_error must stay float32.
     fake.module_mod.convert_module_to_dtype_except_fp32_marked(router, torch.half)
@@ -441,8 +468,8 @@ def test_m6_id_requested_uses_pre_drop_counts_keeps_fp32_and_skips_frozen_eval(m
         torch.tensor([4, 4, 0, 0], dtype=torch.int64),
         torch.zeros(4),
         torch.zeros(4),
-        integral_gain=0.01,
-        derivative_gain=0.02,
+        integral_gain=0.006,
+        derivative_gain=0.006,
     )
     assert torch.allclose(router.expert_bias, expected_r.bias, atol=1e-6)
     assert torch.allclose(router._moe_bench_id_previous_error, expected_r.error, atol=1e-6)
@@ -486,8 +513,8 @@ def test_skipped_optimizer_step_preserves_telemetry_and_raises(monkeypatch, tmp_
         fake.root,
         tel_dir,
         "id_requested",
-        MOE_BENCH_ID_INTEGRAL_GAIN="0.01",
-        MOE_BENCH_ID_DERIVATIVE_GAIN="0.01",
+        MOE_BENCH_ID_INTEGRAL_GAIN="0.006",
+        MOE_BENCH_ID_DERIVATIVE_GAIN="0.006",
     )
     adapter.install()
 
@@ -524,7 +551,11 @@ def test_matched_m2_and_m3_arms_signal_contract(monkeypatch, tmp_path):
         _setup_env(monkeypatch, fake.root, tel_dir, arm)
         adapter.install()
 
-        cfg = FakeRouterConfig(num_moe_experts=4, moe_router_topk=2, moe_expert_capacity_factor=cap)
+        cfg = FakeRouterConfig(
+            num_moe_experts=4, moe_router_topk=2,
+            moe_expert_capacity_factor=cap,
+            moe_router_bias_update_rate=0.001,
+        )
         router = fake.router_mod.TopKRouter(cfg)
         logits = torch.tensor([[5.0, 4.0, -5.0, -5.0]] * 4, dtype=torch.float32)
         router.routing(logits)
@@ -537,6 +568,261 @@ def test_matched_m2_and_m3_arms_signal_contract(monkeypatch, tmp_path):
 
     # No-drop negative control: M2 and M3 biases coincide identically.
     assert torch.equal(results[("admitted", None)][0], results[("requested", None)][0])
-    assert results[("admitted", 0.75)][1]["requested_counts"] is None
+    # Step 1: requested counts recorded for MEASUREMENT on both arms.
+    # Controller input separation is enforced in the adapter by
+    # CONTROLLER_INPUT_ARMS; sign updates coincide on this fixture.
+    assert results[("admitted", 0.75)][1]["requested_counts"] == [4, 4, 0, 0]
     assert results[("requested", 0.75)][1]["requested_counts"] == [4, 4, 0, 0]
     assert results[("requested", 0.75)][1]["admitted_counts"] == [2, 2, 0, 0]
+
+
+def test_m2_controller_input_not_contaminated_by_requested_counts(monkeypatch, tmp_path):
+    """Requested vs admitted sign updates DIFFER on this fixture.
+
+    Top-1, 40 tokens, counts R=[18,9,9,4] (mean 10): requested signs
+    (underloaded positive) = [-,+,+,+]. Capacity ceil(40/4*0.8)=8 gives
+    A=[8,8,8,4] (mean 7): admitted signs = [-,-,-,+]. Experts 1,2 flip.
+    M2 must follow admitted; M3 must follow requested. If measurement
+    capture leaked into M2's controller, its bias would match M3's.
+    """
+    biases = {}
+    for arm in ("admitted", "requested"):
+        tel_dir = tmp_path / f"tel_contam_{arm}"
+        fake = _install_fake_megatron(monkeypatch, tmp_path)
+        _setup_env(monkeypatch, fake.root, tel_dir, arm)
+        adapter.install()
+        cfg = FakeRouterConfig(
+            num_moe_experts=4, moe_router_topk=1, moe_expert_capacity_factor=0.8,
+            moe_router_bias_update_rate=0.001,
+        )
+        router = fake.router_mod.TopKRouter(cfg)
+        counts = [18, 9, 9, 4]
+        logits = torch.full((40, 4), -5.0)
+        row = 0
+        for expert, count in enumerate(counts):
+            logits[row:row + count, expert] = 5.0
+            row += count
+        router.routing(logits)
+        fake.finalize_mod._update_router_expert_bias([router], cfg)
+        fake.finalize_mod.reset_model_temporary_tensors(cfg, [router])
+        fake.opt_mod.FP32Optimizer().step()
+        adapter.flush()
+        rows = list(iter_telemetry(tel_dir / "rank00000.jsonl"))
+        assert rows[0]["requested_counts"] == counts
+        assert rows[0]["admitted_counts"] == [8, 8, 8, 4]
+        biases[arm] = router.expert_bias.clone()
+
+    rate = 0.001  # frozen signed-bias rate passed to FakeRouterConfig
+    assert torch.allclose(
+        biases["admitted"], torch.tensor([-rate, -rate, -rate, rate]), atol=1e-6
+    )
+    assert torch.allclose(
+        biases["requested"], torch.tensor([-rate, rate, rate, rate]), atol=1e-6
+    )
+    assert not torch.equal(biases["admitted"], biases["requested"])
+
+
+def test_m0_m1_measurement_only_bias_never_mutates_and_routing_unmodified(
+    monkeypatch, tmp_path
+):
+    """Step 3 bias decision: bias ON for telemetry, zero, never updated.
+
+    Routing probs/map must equal the bias-free reference exactly, bias
+    stays exactly zero across steps, and telemetry rows are recorded.
+    """
+    logits = torch.tensor(
+        [[5.0, 4.0, -5.0, -5.0], [0.1, 0.4, 0.3, -0.2], [-1.0, 2.0, 0.0, 0.5]],
+        dtype=torch.float32,
+    )
+    for arm, load_type, extra in (
+        ("none", "none", {}),
+        ("aux_loss", "aux_loss", {"MOE_BENCH_AUX_LOSS_COEFF": "0.01"}),
+    ):
+        tel_dir = tmp_path / f"tel_{arm}"
+        fake = _install_fake_megatron(monkeypatch, tmp_path)
+        _setup_env(monkeypatch, fake.root, tel_dir, arm, **extra)
+        adapter.install()
+
+        cfg = FakeRouterConfig(
+            num_moe_experts=4,
+            moe_router_topk=2,
+            moe_router_load_balancing_type=load_type,
+            moe_expert_capacity_factor=0.75,
+            moe_aux_loss_coeff=0.01 if arm == "aux_loss" else 0.0,
+        )
+        router = fake.router_mod.TopKRouter(cfg)
+        # Adapter provisions measurement-only bias state.
+        assert cfg.moe_router_enable_expert_bias is True
+        assert cfg.moe_router_load_balancing_type == load_type
+        assert torch.equal(router.expert_bias, torch.zeros(4))
+
+        # Exact core identity: zero bias in the pinned helper selects
+        # and weights identically to no bias at all.
+        zero_probs, zero_map = fake.router_mod.topk_routing_with_score_function(
+            logits, 2, score_function="sigmoid", expert_bias=torch.zeros(4)
+        )
+        none_probs, none_map = fake.router_mod.topk_routing_with_score_function(
+            logits, 2, score_function="sigmoid", expert_bias=None
+        )
+        assert torch.equal(zero_map, none_map)
+        assert torch.equal(zero_probs, none_probs)
+
+        for _ in range(2):
+            probs, routing_map = router.routing(logits)
+            # Bias-free reference: same pinned helper, expert_bias=None.
+            ref_probs, ref_map = fake.router_mod.topk_routing_with_score_function(
+                logits, 2, score_function="sigmoid", expert_bias=None
+            )
+            # Capacity dropping applies after selection in both paths;
+            # compare selection via a no-capacity reference router call
+            # is not needed: probs support must match the dropped map.
+            assert torch.equal(routing_map, routing_map & ref_map)
+            assert torch.allclose(
+                probs[routing_map], ref_probs[routing_map], atol=1e-6
+            )
+            fake.finalize_mod._update_router_expert_bias([router], cfg)
+            fake.finalize_mod.reset_model_temporary_tensors(cfg, [router])
+            fake.opt_mod.FP32Optimizer().step()
+            assert torch.equal(router.expert_bias, torch.zeros(4))
+        adapter.flush()
+
+        rows = list(iter_telemetry(tel_dir / "rank00000.jsonl"))
+        assert len(rows) == 2
+        for row in rows:
+            assert row["controller_input"] == arm
+            assert row["bias_before"] == [0.0] * 4
+            assert row["bias_after"] == [0.0] * 4
+            assert row["requested_counts"] is not None
+        # D8 pairing record captured at first finalize.
+        import json
+
+        pairing = json.loads(
+            (tel_dir / "pairing_rank00000.json").read_text(encoding="utf-8")
+        )
+        assert pairing["seed"] == 17
+        assert len(pairing["first_batch_hash"]) == 64
+        assert len(pairing["initial_weight_checksum"]) == 64
+
+
+def test_measurement_only_arm_rejects_nonzero_bias_and_bias_off_collects_nothing(
+    monkeypatch, tmp_path
+):
+    tel_dir = tmp_path / "tel_none_nonzero"
+    fake = _install_fake_megatron(monkeypatch, tmp_path)
+    _setup_env(monkeypatch, fake.root, tel_dir, "none")
+    adapter.install()
+    cfg = FakeRouterConfig(num_moe_experts=4, moe_router_topk=2)
+    router = fake.router_mod.TopKRouter(cfg)
+    logits = torch.randn(3, 4)
+    router.routing(logits)
+    with torch.no_grad():
+        router.expert_bias.copy_(torch.tensor([0.1, 0.0, 0.0, 0.0]))
+    with pytest.raises(RuntimeError, match="nonzero expert bias"):
+        fake.finalize_mod._update_router_expert_bias([router], cfg)
+
+    # Why bias cannot be OFF for M0/M1 telemetry: a bias-off router has
+    # no expert_bias/count buffers and is never collected, so the update
+    # hook would stage no telemetry rows at all.
+    bias_off = fake.router_mod.TopKRouter(cfg)
+    bias_off.expert_bias = None
+    bias_off.local_tokens_per_expert = None
+    collected = adapter.collect_router_modules(
+        [bias_off], lambda chunk, attr: getattr(chunk, attr)
+    )
+    assert collected == []
+
+
+def test_pairing_hashes_match_across_arms_and_differ_with_init(
+    monkeypatch, tmp_path
+):
+    import json
+
+    logits = torch.tensor([[1.0, 0.0, -1.0, 0.5], [0.0, 2.0, 0.5, -0.5]])
+    records = {}
+    for arm, extra in (
+        ("none", {}),
+        ("requested", {}),
+        ("aux_loss", {"MOE_BENCH_AUX_LOSS_COEFF": "0.01"}),
+    ):
+        tel_dir = tmp_path / f"tel_pair_{arm}"
+        fake = _install_fake_megatron(monkeypatch, tmp_path)
+        _setup_env(monkeypatch, fake.root, tel_dir, arm, **extra)
+        adapter.install()
+        cfg = FakeRouterConfig(
+            num_moe_experts=4,
+            moe_router_topk=2,
+            moe_router_load_balancing_type=(
+                "aux_loss" if arm == "aux_loss" else "none"
+            ),
+            moe_aux_loss_coeff=0.01 if arm == "aux_loss" else 0.0,
+            moe_router_bias_update_rate=(
+                0.001 if arm in ("admitted", "requested") else 0.0
+            ),
+        )
+        router = fake.router_mod.TopKRouter(cfg)
+        router.routing(logits)
+        fake.finalize_mod._update_router_expert_bias([router], cfg)
+        fake.finalize_mod.reset_model_temporary_tensors(cfg, [router])
+        fake.opt_mod.FP32Optimizer().step()
+        adapter.flush()
+        records[arm] = json.loads(
+            (tel_dir / "pairing_rank00000.json").read_text(encoding="utf-8")
+        )
+    # Same seed/init/first batch: identical hashes in every arm.
+    assert len({r["first_batch_hash"] for r in records.values()}) == 1
+    assert len({r["initial_weight_checksum"] for r in records.values()}) == 1
+
+    # Different initial weights change the checksum (and, through the
+    # logits the adapter hashes, a different first batch changes too).
+    tel_dir = tmp_path / "tel_pair_diff"
+    fake = _install_fake_megatron(monkeypatch, tmp_path)
+    _setup_env(monkeypatch, fake.root, tel_dir, "none")
+    adapter.install()
+    cfg = FakeRouterConfig(num_moe_experts=4, moe_router_topk=2)
+    router = fake.router_mod.TopKRouter(cfg)
+    with torch.no_grad():
+        router.gate_weight.fill_(1.0)
+    router.routing(logits + 1.0)
+    fake.finalize_mod._update_router_expert_bias([router], cfg)
+    fake.finalize_mod.reset_model_temporary_tensors(cfg, [router])
+    fake.opt_mod.FP32Optimizer().step()
+    adapter.flush()
+    different = json.loads(
+        (tel_dir / "pairing_rank00000.json").read_text(encoding="utf-8")
+    )
+    assert different["first_batch_hash"] != records["none"]["first_batch_hash"]
+    assert (
+        different["initial_weight_checksum"]
+        != records["none"]["initial_weight_checksum"]
+    )
+
+
+def test_eval_forward_does_not_pollute_telemetry_or_bias(monkeypatch, tmp_path):
+    # Step 4: eval/no-grad forwards must not accumulate requested or
+    # admitted counts, batch tokens, or mutate expert bias.
+    tel_dir = tmp_path / "tel_eval"
+    fake = _install_fake_megatron(monkeypatch, tmp_path)
+    _setup_env(monkeypatch, fake.root, tel_dir, "requested")
+    adapter.install()
+    cfg = FakeRouterConfig(
+        num_moe_experts=4, moe_router_topk=2,
+        moe_expert_capacity_factor=0.75, moe_router_bias_update_rate=0.001,
+    )
+    router = fake.router_mod.TopKRouter(cfg)
+    logits = torch.tensor([[5.0, 4.0, -5.0, -5.0]] * 4, dtype=torch.float32)
+    router(logits)  # one training microbatch accumulates
+    requested_before = router._mb_requested_counts.clone()
+    admitted_before = router.local_tokens_per_expert.clone()
+    batch_before = router._mb_batch_tokens
+    bias_before = router.expert_bias.clone()
+    router.eval()
+    with torch.no_grad():
+        router(logits)
+        router(logits)
+    router.train()
+    with torch.no_grad():  # train mode but no grad: still not capture
+        router(logits)
+    assert torch.equal(router._mb_requested_counts, requested_before)
+    assert torch.equal(router.local_tokens_per_expert, admitted_before)
+    assert router._mb_batch_tokens == batch_before
+    assert torch.equal(router.expert_bias, bias_before)

@@ -182,11 +182,51 @@ def check_exported_prefixes(prefixes: Sequence[Path]) -> list[PreflightResult]:
 
 def check_plan_ready(plan: Mapping, *, require_complete: bool) -> PreflightResult:
     name = "plan_ready"
-    if not plan.get("complete", False):
-        detail = (
-            "plan is incomplete (token budget / data manifest / seed provenance "
-            "unfrozen); treatment launches must use a complete plan"
+    # Re-derive completeness and plan_kind from the protocol payload;
+    # never trust the raw dict's claims (a tampered plan asserting
+    # complete=True / plan_kind='confirmatory' must not pass).
+    from moe_bench.bench.protocol import ExperimentProtocol
+
+    if not isinstance(plan, Mapping) or not isinstance(
+        plan.get("protocol"), Mapping
+    ):
+        return PreflightResult(
+            name, FAIL, "plan has no protocol object; cannot re-derive "
+            "completeness/plan_kind"
         )
+    try:
+        protocol = ExperimentProtocol.from_dict(plan["protocol"])
+        protocol.validate()
+    except BenchError as exc:
+        return PreflightResult(name, FAIL, f"protocol invalid: {exc}")
+    complete = protocol.complete
+    plan_kind = protocol.plan_kind
+    if "complete" in plan and plan["complete"] is not complete:
+        return PreflightResult(
+            name,
+            FAIL,
+            f"plan claims complete={plan['complete']!r} but the "
+            f"protocol re-derives complete={complete}",
+        )
+    if "plan_kind" in plan and plan["plan_kind"] != plan_kind:
+        return PreflightResult(
+            name,
+            FAIL,
+            f"plan claims plan_kind={plan['plan_kind']!r} but the "
+            f"protocol re-derives plan_kind={plan_kind!r}",
+        )
+    if not complete:
+        if plan_kind == "dev":
+            detail = (
+                "dev plan (seed 999) is never complete; it may run gate "
+                "smokes only, never treatment launches"
+            )
+        else:
+            detail = (
+                "plan is incomplete (token budget / data manifest / seed "
+                "provenance unfrozen); treatment launches must use a "
+                "complete plan"
+            )
         if require_complete:
             return PreflightResult(name, FAIL, detail)
         return PreflightResult(name, SKIPPED, detail + " (dev mode)")
