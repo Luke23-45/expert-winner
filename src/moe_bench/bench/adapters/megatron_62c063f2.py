@@ -100,6 +100,12 @@ CONTROLLER_ARMS = ("requested", "admitted", "qb", "id_requested")
 REQUEST_CAPTURE_ARMS = ARMS
 CONTROLLER_INPUT_ARMS = ("requested", "qb", "id_requested")
 SCOPES = ("global", "local")
+# Timing-only runs are deliberately outside the frozen protocol plan kinds.
+# They may use only the dev seed and its two non-confirmatory neighbours, and
+# their runtime record is labelled non-evidence so a short scheduling probe
+# can never be mistaken for a Wave 0 gate smoke or a confirmatory cell.
+PLAN_KIND_TIMING = "timing"
+TIMING_SEEDS = (DEV_SEED - 1, DEV_SEED, DEV_SEED + 1)
 
 _ACTIVE_ROUTER: contextvars.ContextVar[tuple[Any, torch.Tensor | None] | None] = (
     contextvars.ContextVar("moe_bench_active_router", default=None)
@@ -122,6 +128,7 @@ class AdapterConfig:
     id_derivative_gain: float | None = None
     plan_kind: str = PLAN_KIND_CONFIRMATORY
     aux_loss_coeff: float | None = None
+    timing_only: bool = False
 
     @property
     def capture_requested(self) -> bool:
@@ -148,9 +155,33 @@ class AdapterConfig:
             )
         if type(self.seed) is not int or self.seed < 0:
             raise BenchError("seed must be a nonnegative integer.")
-        if self.plan_kind not in PLAN_KINDS:
+        if type(self.timing_only) is not bool:
+            raise BenchError("timing_only must be a boolean.")
+        if self.plan_kind not in (*PLAN_KINDS, PLAN_KIND_TIMING):
             raise BenchError(
-                f"plan_kind must be one of {PLAN_KINDS}, got {self.plan_kind!r}."
+                f"plan_kind must be one of {(*PLAN_KINDS, PLAN_KIND_TIMING)}, "
+                f"got {self.plan_kind!r}."
+            )
+        if self.plan_kind == PLAN_KIND_TIMING:
+            if not self.timing_only:
+                raise BenchError(
+                    "timing plan_kind requires MOE_BENCH_TIMING_ONLY=1."
+                )
+            if self.seed not in TIMING_SEEDS:
+                raise BenchError(
+                    f"timing runs use non-confirmatory seeds {TIMING_SEEDS} "
+                    f"only; got seed {self.seed}."
+                )
+            if not isinstance(self.run_id, str) or not self.run_id.startswith(
+                "timing-"
+            ):
+                raise BenchError(
+                    "timing run_id must start with 'timing-' so timing "
+                    "artifacts cannot be mistaken for protocol runs."
+                )
+        elif self.timing_only:
+            raise BenchError(
+                "MOE_BENCH_TIMING_ONLY=1 is only valid with plan_kind 'timing'."
             )
         if self.plan_kind == PLAN_KIND_CONFIRMATORY and self.seed == DEV_SEED:
             raise BenchError(
@@ -244,6 +275,12 @@ def config_from_env(env: Mapping[str, str] | None = None) -> AdapterConfig:
         except ValueError as exc:
             raise BenchError(f"{name} must be numeric: {exc}") from exc
 
+    raw_timing_only = env.get("MOE_BENCH_TIMING_ONLY")
+    if raw_timing_only not in (None, "1"):
+        raise BenchError(
+            "MOE_BENCH_TIMING_ONLY must be unset or exactly '1'; "
+            f"got {raw_timing_only!r}."
+        )
     raw_bins = env.get("MOE_BENCH_QB_HISTOGRAM_BINS")
     try:
         qb_bins = None if raw_bins is None else int(raw_bins)
@@ -263,6 +300,7 @@ def config_from_env(env: Mapping[str, str] | None = None) -> AdapterConfig:
         id_derivative_gain=optional_float("MOE_BENCH_ID_DERIVATIVE_GAIN"),
         plan_kind=env.get("MOE_BENCH_PLAN_KIND", PLAN_KIND_CONFIRMATORY),
         aux_loss_coeff=optional_float("MOE_BENCH_AUX_LOSS_COEFF"),
+        timing_only=raw_timing_only == "1",
     )
     config.validate()
     return config
@@ -1484,6 +1522,12 @@ def install() -> None:
             "run_id": config.run_id,
             "seed": config.seed,
             "plan_kind": config.plan_kind,
+            "timing_only": config.timing_only,
+            "evidence_status": (
+                "non_evidence_timing_only"
+                if config.timing_only
+                else "protocol_run"
+            ),
             "sdpa_mask_cache": True,
             "pad_experts_multiple": pad_experts_multiple,
             "dedup_post_loop_eval": True,

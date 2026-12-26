@@ -424,6 +424,61 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true",
         help="print the full selected command manifest without creating run outputs",
     )
+
+    bench_timing = bench_sub.add_parser(
+        "timing",
+        help=(
+            "run non-evidence timing-only mini-runs for session scheduling "
+            "(never gate or confirmatory evidence)"
+        ),
+    )
+    bench_timing.add_argument("--plan", required=True, help="seed-999 dev plan")
+    bench_timing.add_argument("--out-root", required=True)
+    bench_timing.add_argument("--megatron-root", required=True)
+    bench_timing.add_argument("--megatron-script", default=None)
+    bench_timing.add_argument("--data-train", required=True)
+    bench_timing.add_argument("--data-valid", required=True)
+    bench_timing.add_argument("--tokenizer-dir", required=True)
+    bench_timing.add_argument(
+        "--phase",
+        required=True,
+        choices=["pilot", "matrix", "sentinel"],
+        help="pilot extremes, full arm x capacity matrix, or seed sentinels",
+    )
+    bench_timing.add_argument(
+        "--steps",
+        type=int,
+        default=None,
+        help="optimizer steps per timing run (default: pilot 15, matrix/sentinel 10)",
+    )
+    bench_timing.add_argument("--warmup-steps", type=int, default=2)
+    bench_timing.add_argument("--timeout-s", type=float, default=None)
+    bench_timing.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the timing manifest and exact argv/env diffs; create nothing",
+    )
+
+    bench_timing_summary = bench_sub.add_parser(
+        "timing-summary",
+        help="aggregate completed non-evidence timing roots into scheduling bounds",
+    )
+    bench_timing_summary.add_argument(
+        "--out-root",
+        action="append",
+        required=True,
+        help="timing phase root; repeat for pilot/matrix/sentinel",
+    )
+    bench_timing_summary.add_argument(
+        "--eval-allowance-s-per-cell", type=float, default=None
+    )
+    bench_timing_summary.add_argument("--session-overhead-s", type=float, default=None)
+    bench_timing_summary.add_argument(
+        "--session-budget-s", type=float, default=5.0 * 3600.0
+    )
+    bench_timing_summary.add_argument(
+        "--required-spare-s", type=float, default=30.0 * 60.0
+    )
     return parser
 
 
@@ -776,6 +831,96 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
         )
         print(f"run {args.cell_id}: {result['state']['state']} at {result['run_dir']}")
         return 0 if result["state"]["state"] == "SUCCEEDED" else 1
+
+    if args.bench_command == "timing":
+        import json as json_module
+        from pathlib import Path
+
+        from moe_bench.bench.launch_builder import LaunchConfig
+        from moe_bench.bench.timing import run_timing_phase
+
+        sitecustomize_dir = (
+            Path(__file__).resolve().parent
+            / "bench" / "adapters" / "sitecustomize"
+        )
+        config = LaunchConfig(
+            megatron_root=Path(args.megatron_root),
+            megatron_script=(
+                Path(args.megatron_script) if args.megatron_script else None
+            ),
+            nproc_per_node=1,
+            device_ids=None,
+            data_train_prefix=Path(args.data_train),
+            data_valid_prefix=Path(args.data_valid),
+            data_test_prefix=None,
+            tokenizer_dir=Path(args.tokenizer_dir),
+            sitecustomize_dir=sitecustomize_dir,
+            extra_args=(),
+            scope="global",
+            allow_incomplete_plan=True,
+        )
+        result = run_timing_phase(
+            Path(args.plan),
+            Path(args.out_root),
+            config,
+            phase=args.phase,
+            steps=args.steps,
+            warmup_steps=args.warmup_steps,
+            timeout_s=args.timeout_s,
+            dry_run=args.dry_run,
+        )
+        if result["dry_run"]:
+            print(json_module.dumps(result["manifest"], indent=2, sort_keys=True))
+            print(
+                f"dry-run: {len(result['commands'])} timing runs; "
+                "no run outputs created; non-evidence only"
+            )
+            return 0
+        for gate_result in result["preflight"]:
+            print(
+                f"[{gate_result['status'].upper()}] {gate_result['name']}: "
+                f"{gate_result['detail']}"
+            )
+        for item in result["results"]:
+            suffix = f" ({item['failure']})" if item.get("failure") else ""
+            stats = item.get("primary_step_stats")
+            timing_text = (
+                f" median={stats['median_s']:.3f}s/step "
+                f"p90={stats['p90_s']:.3f}s/step"
+                if stats
+                else ""
+            )
+            print(
+                f"{item['run_id']}: {item['status']} at {item['run_dir']}"
+                f"{timing_text}{suffix}"
+            )
+        print(f"timing registry: {result['registry']}")
+        print(
+            "timing summary: "
+            f"{args.out_root}/timing_summary.json (non-evidence only)"
+        )
+        failed = any(
+            item["status"] not in ("SUCCEEDED", "SKIPPED_SUCCEEDED")
+            for item in result["results"]
+        )
+        incomplete = len(result["results"]) != result["expected_runs"]
+        return 1 if failed or incomplete else 0
+
+    if args.bench_command == "timing-summary":
+        import json as json_module
+        from pathlib import Path
+
+        from moe_bench.bench.timing import summarize_timing_roots
+
+        summary = summarize_timing_roots(
+            [Path(item) for item in args.out_root],
+            eval_allowance_s_per_cell=args.eval_allowance_s_per_cell,
+            session_overhead_s=args.session_overhead_s,
+            session_budget_s=args.session_budget_s,
+            required_spare_s=args.required_spare_s,
+        )
+        print(json_module.dumps(summary, indent=2, sort_keys=True))
+        return 0
 
     if args.bench_command == "analyze":
         analysis = analyze_plan(

@@ -266,6 +266,17 @@ def test_audit_passes_against_real_pinned_tree():
         ).stdout.strip()
         if head and head != PINNED_MEGATRON_COMMIT:
             pytest.skip(f"checkout at {head}, not the pinned revision")
+        status = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        if not status:
+            pytest.skip(
+                "pinned Megatron checkout is present but the required "
+                "compatibility patches are not applied"
+            )
     results = audit_pinned_source(root)
     gate_audit(results)  # must not raise
     assert all(result.passed for result in results)

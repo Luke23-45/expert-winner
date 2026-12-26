@@ -264,6 +264,8 @@ Help for every bench subcommand (all verified working):
 .venv/bin/moe-bench bench sweep --help
 .venv/bin/moe-bench bench build-command --help
 .venv/bin/moe-bench bench launch-megatron --help
+.venv/bin/moe-bench bench timing --help
+.venv/bin/moe-bench bench timing-summary --help
 .venv/bin/moe-bench bench analyze --help
 ```
 
@@ -279,6 +281,8 @@ Help for every bench subcommand (all verified working):
 | `moe-bench bench build-command` | Print torchrun argv + env for ONE cell (review only) |
 | `moe-bench bench launch-megatron` | Build + launch ONE cell |
 | `moe-bench bench launch` | Launch one cell with an argv you supply after `--` |
+| `moe-bench bench timing` | Run non-evidence timing-only mini-runs for session scheduling |
+| `moe-bench bench timing-summary` | Aggregate timing roots into scheduling bounds |
 | `moe-bench bench analyze` | Paired-seed analysis over finished runs |
 
 **No CLI exists for:** wave listing/order, hard-abort check, export
@@ -589,6 +593,60 @@ does not match. Do not edit the plan file to force it.
 Keep `confirmatory-plan.json` identical for all 30 units. Upload it to
 the results repo once; download it fresh each session. A different plan
 file = different cell_ids = resume and analysis break.
+
+### 6.6 Timing-only mini-runs (scheduling only, never evidence)
+
+Use timing runs before committing a full unit to a Colab session. They
+derive every command from the seed-999 dev plan and change only the recorded
+timing overrides: fewer steps, `--log-interval 1`, evaluation disabled, and
+seed 998/1000 for sentinel runs. Model, batch, data, tokenizer, arm wiring,
+capacity, deterministic settings, SDPA, and adapter hooks stay frozen.
+Expert padding is pinned off. Every artifact is labelled
+`non_evidence_timing_only`: timing runs cannot pass M1/M4/M6 gates, cannot
+enter confirmatory analysis, and must not tune the scientific design.
+
+Run phases in order and stop at the first failure. Pilot is M0/disabled and
+M4/stress_075, 15 steps each. Matrix is all 6 arms x 4 capacities, 10 steps
+each, plus M3/stress_075 drift references at both ends (26 runs). Sentinel
+is M0/disabled, M3/stress_075, and M4/stress_075 on seeds 998 and 1000,
+10 steps each. Primary step statistics discard the first 2 steps; the
+summary also reports warmup sensitivity, overhead, drift, seed sensitivity,
+and predicted 100-step/unit process time. Evaluation, session setup, export,
+and steps 51-100 horizon drift remain excluded unless explicit allowances
+are supplied to `timing-summary`.
+
+Dry-run first. It creates nothing and prints the exact argv/env diffs:
+
+```bash
+cd /content/expert-winner
+moe-bench bench timing --plan /content/plans/dev-plan.json \
+  --out-root /content/timing/pilot \
+  --megatron-root /content/Megatron-LM \
+  --data-train "$TRAIN" --data-valid "$VALID" \
+  --tokenizer-dir "$TOKENIZER" \
+  --phase pilot --dry-run > /content/timing-pilot-dryrun.json
+echo "exit: $?"
+tail -1 /content/timing-pilot-dryrun.json
+```
+
+Then run pilot, inspect `timing_summary.json`, and only then matrix and
+sentinel with `--phase matrix --out-root /content/timing/matrix` and
+`--phase sentinel --out-root /content/timing/sentinel`. Real timing runs
+preflight the pinned Megatron patch diff, CUDA, and train/validation exports;
+require exactly one visible GPU; sample `nvidia-smi` before/during/after;
+stop at the first failed run; and resume succeeded runs when the same
+command is rerun. Aggregate phases with:
+
+```bash
+moe-bench bench timing-summary \
+  --out-root /content/timing/pilot \
+  --out-root /content/timing/matrix \
+  --out-root /content/timing/sentinel
+```
+
+Do not call a unit session-safe from early-step timing alone. Schedule it
+only when the p90-based bound plus measured evaluation/setup/export
+allowances leaves at least 30 minutes spare; otherwise split by capacity.
 
 
 ---
