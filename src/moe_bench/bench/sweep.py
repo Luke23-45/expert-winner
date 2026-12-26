@@ -126,14 +126,20 @@ def select_cells(
     return selected
 
 
-def _effective_env(command: Mapping, run_dir: Path, sitecustomize_dir: Path) -> dict[str, str]:
+def _effective_env(
+    command: Mapping,
+    run_dir: Path,
+    sitecustomize_dir: Path,
+    megatron_root: Path | None = None,
+) -> dict[str, str]:
     env = bind_run_environment(command, run_dir)
+    parts = [str(sitecustomize_dir)]
+    if megatron_root is not None:
+        parts.append(str(megatron_root))
     existing_pythonpath = os.environ.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = (
-        f"{sitecustomize_dir}{os.pathsep}{existing_pythonpath}"
-        if existing_pythonpath
-        else str(sitecustomize_dir)
-    )
+    if existing_pythonpath:
+        parts.append(existing_pythonpath)
+    env["PYTHONPATH"] = os.pathsep.join(parts)
     return env
 
 
@@ -502,7 +508,9 @@ def run_sweep(
             _save_registry(registry_path, registry)
 
             run_dir = prepare_run_dir(out_root, relative_dir, plan)
-            env = _effective_env(item, run_dir, config.sitecustomize_dir)
+            env = _effective_env(
+                item, run_dir, config.sitecustomize_dir, config.megatron_root
+            )
             jsonlio.write_json_atomic(
                 run_dir / "invocation.json",
                 {

@@ -821,13 +821,11 @@ def build_and_launch(
     command = build_run_command(plan, cell_id, config)
     run_dir = prepare_run_dir(Path(out_root), cell_id, plan)
     env = bind_run_environment(command, run_dir)
-    sitecustomize_dir = str(config.sitecustomize_dir)
+    parts = [str(config.sitecustomize_dir), str(config.megatron_root)]
     existing_pythonpath = os.environ.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = (
-        f"{sitecustomize_dir}{os.pathsep}{existing_pythonpath}"
-        if existing_pythonpath
-        else sitecustomize_dir
-    )
+    if existing_pythonpath:
+        parts.append(existing_pythonpath)
+    env["PYTHONPATH"] = os.pathsep.join(parts)
     from moe_bench.bench.launcher import launch
 
     state = launch(command["argv"], run_dir, env_extra=env, timeout_s=timeout_s)

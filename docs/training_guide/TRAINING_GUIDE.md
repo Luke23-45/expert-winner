@@ -197,9 +197,10 @@ src/moe_bench/
                           writes telemetry, rolls back bias on skipped step.
       patch.py            Compatibility patch handling for pinned Megatron.
       source_audit.py     Verifies pinned Megatron source shape.
+      patches/megatron-sdpa-attention.patch
       patches/megatron-mlp-view-safe-output-bias.patch
-                          The one patch the bench path allows. Must be
-                          applied to the Megatron checkout manually (Sec. 5).
+                          The two patches the bench path requires. Apply
+                          both to the pinned Megatron checkout (Sec. 5).
       sitecustomize/      Bootstrap that installs the adapter in workers.
   data/  export/  replay/  Dataset build, Megatron export, Track A replay.
                            Not needed for the sweep (data is on HF).
@@ -967,7 +968,7 @@ Hou & Yurtsever must be cited; feedback-control framing is theirs.
 |---|---|---|
 | CPU runtime, torch `+cpu` | Colab gave CPU despite T4 selected | Disconnect + delete runtime, reconnect, recheck Cell 1 |
 | Adapter crash at worker start, patch/checkout error | Compatibility patch not applied, or wrong Megatron commit | Section 5 Cell 4; verify HEAD = pinned SHA, one modified file |
-| Preflight passes, workers crash | Same as above — preflight does not hash the patch | Apply patch manually; do not trust preflight alone |
+| Preflight passes, workers crash | Check `adapter_runtime.json`/stderr: verify `MOE_SDPA=1`, `MEGATRON_ROOT`, and `helpers_cpp` | Preflight now hashes the exact SDPA+MLP patch diff; inspect `logs/stderr.log` |
 | `helpers_cpp` import error | Wrong Python ABI / not built | Rebuild Section 5 Cell 5; suffix must match `python3 --version` |
 | HF repo-not-found | Missing `repo_type="dataset"` | Add it (Section 5 Cell 6) |
 | EOS / tokenizer crash | tokenizer_config missing eos_token | Section 5 Cell 7, every session |
@@ -984,7 +985,7 @@ Hou & Yurtsever must be cited; feedback-control framing is theirs.
 | Cell timeout | `--timeout-s` exceeded; process group killed | Cell FAILED, retry from step 0 on re-invoke. Raise timeout deliberately if cell was healthy |
 | `/tmp` full, pytest/weird failures | tmpfs filled with temp dirs | Clean `/tmp`, set `TMPDIR` to workspace disk |
 | Auth/token errors | HF_TOKEN secret missing/expired | Reset Colab secret; never paste token in cells/chat |
-| Slow steps (~40 s/step) | Manual attention, SDPA inert on bench path | Expected until SDPA decision is made in code. Budget sessions from Wave 0 measurement |
+| Slow steps (~40 s/step) | Check `t4_perf_probe.py`: thermal throttle, unaligned expert GEMMs, or SDPA mask fallback | Run Cell 4b; test `MOE_BENCH_PAD_EXPERTS_TO=8` or `16` if SM75 unaligned GEMMs dominate |
 
 ---
 
@@ -995,7 +996,7 @@ Hou & Yurtsever must be cited; feedback-control framing is theirs.
 [ ] Cloned expert-winner + Megatron; Megatron HEAD = 62c063f...
 [ ] expert-winner HEAD recorded: __________
 [ ] pip install --no-deps -e . ; pybind11 ninja; moe-bench --help ok
-[ ] Compatibility patch applied; git status = 1 modified file
+[ ] Both SDPA + MLP patches applied; git status = 2 modified files
 [ ] helpers_cpp built; import ok
 [ ] Data downloaded fresh (pinned revision); TRAIN/VALID/TOKENIZER verified by ls
 [ ] Tokenizer EOS fix applied and printed

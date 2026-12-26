@@ -46,6 +46,7 @@ import importlib
 import logging
 import math
 import os
+import sys
 import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -943,6 +944,9 @@ def install() -> None:
     _SDPA_MASK_CACHE = None
     _EVALUATED_VALID_ITERS.clear()
     root = Path(os.environ["MEGATRON_ROOT"]).resolve()
+    root_str = str(root)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
 
     # Fail-closed guards, in order: source identity, patch state, Gate-1
     # audit, SDPA gate, then the runtime requirements.
