@@ -66,13 +66,21 @@ def _tensor_bytes(value: Any) -> tuple[str, tuple[int, ...], bytes] | None:
     # Torch tensor (duck-typed; no torch import in this module).
     if hasattr(value, "detach") and hasattr(value, "untyped_storage"):
         tensor = value.detach().cpu().contiguous()
-        storage = bytes(tensor.untyped_storage())
-        offset = int(tensor.storage_offset()) * int(tensor.element_size())
-        size = int(tensor.numel()) * int(tensor.element_size())
+        # Never bytes(tensor.untyped_storage()): UntypedStorage iteration
+        # is Python-level per byte (~0.24 MB/s measured), so hashing a
+        # model-sized parameter set stalls the first finalize boundary
+        # for tens of minutes. NumPy exposes the contiguous buffer
+        # directly; bf16 (no NumPy dtype) goes through a uint8 view.
+        try:
+            raw = tensor.numpy().tobytes()
+        except (TypeError, RuntimeError):
+            import torch
+
+            raw = tensor.view(torch.uint8).numpy().tobytes()
         return (
             str(tensor.dtype).removeprefix("torch."),
             tuple(int(dim) for dim in tensor.shape),
-            storage[offset : offset + size],
+            raw,
         )
     # Numpy array.
     if hasattr(value, "tobytes") and hasattr(value, "dtype") and hasattr(value, "shape"):

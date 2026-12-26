@@ -75,6 +75,19 @@ def test_initial_weight_checksum_order_independent_but_name_sensitive():
     assert hash_initial_weights({"w": np.ones((2,), dtype=np.float32)}) == (
         hash_initial_weights({"w": torch.ones(2)})
     )
+    # Contiguous views into a shared flat buffer hash only their slice.
+    flat = torch.arange(1000, dtype=torch.float32)
+    assert hash_initial_weights({"w": flat[100:200]}) == hash_initial_weights(
+        {"w": flat[100:200].clone()}
+    )
+    # bf16 has no NumPy dtype; it hashes through a uint8 view.
+    bf16 = torch.ones(4, dtype=torch.bfloat16)
+    assert hash_initial_weights({"w": bf16}) == hash_initial_weights(
+        {"w": bf16.clone()}
+    )
+    assert hash_initial_weights({"w": bf16}) != hash_initial_weights(
+        {"w": torch.zeros(4, dtype=torch.bfloat16)}
+    )
 
 
 def _record(run_id, arm, capacity, *, seed=17, rank=0, batch="a" * 64, weights="b" * 64):
