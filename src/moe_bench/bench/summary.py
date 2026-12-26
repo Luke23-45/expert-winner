@@ -19,10 +19,14 @@ STDOUT_PATH = Path("logs") / "stdout.log"
 
 
 def create_summary_from_stdout(run_dir: Path) -> dict | None:
-    """Write a summary from the last explicitly labeled validation result.
+    """Write a summary from the last validation-split evaluation result.
 
-    Returns ``None`` when stdout contains no validation-set result. Training,
-    test, and unspecified evaluations are never treated as validation NLL.
+    Accepts both Megatron 62c063f2 validation log forms:
+    - in-loop: ``validation loss at iteration N | lm loss value: ...``
+    - post-loop: ``validation loss at iteration N on validation set | lm loss value: ...``
+
+    Explicitly non-validation splits (e.g. ``on test set``) are rejected, and
+    training-step loss lines do not match ``VALIDATION_RE``.
     An existing summary is left untouched for immutable legacy workflows.
     """
     run_dir = Path(run_dir)
@@ -36,7 +40,8 @@ def create_summary_from_stdout(run_dir: Path) -> dict | None:
     log_text = log_path.read_text(encoding="utf-8", errors="replace")
     validations = []
     for iteration_text, split_text, loss_text in VALIDATION_RE.findall(log_text):
-        if (split_text or "").lower() != "validation":
+        split_label = (split_text or "").lower()
+        if split_label not in ("", "validation"):
             continue
         loss = float(loss_text)
         if not math.isfinite(loss):

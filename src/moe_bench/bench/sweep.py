@@ -421,14 +421,17 @@ def run_sweep(
     if dry_run:
         return {"dry_run": True, "manifest": manifest, "commands": commands}
 
-    from moe_bench.bench.adapters.patch import PATCH_SHA256, PATCHED_RELATIVE_PATH
+    from moe_bench.bench.adapters.patch import (
+        COMBINED_PATCH_SHA256,
+        PATCHED_RELATIVE_PATHS,
+    )
     from moe_bench.bench.preflight import gate, run_preflight
 
     preflight = run_preflight(
         plan=plan,
         megatron_root=config.megatron_root,
-        allowed_patch_paths=[PATCHED_RELATIVE_PATH],
-        patch_sha256=PATCH_SHA256,
+        allowed_patch_paths=list(PATCHED_RELATIVE_PATHS),
+        patch_sha256=COMBINED_PATCH_SHA256,
         required_gpus=config.nproc_per_node,
         export_prefixes=[
             prefix

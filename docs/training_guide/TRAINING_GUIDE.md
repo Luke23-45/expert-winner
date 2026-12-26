@@ -14,15 +14,16 @@ guide says so plainly where they appear:
    is the first real test. Expect to find wiring problems there. That is its job.
 2. **A `complete=true` plan cannot be made from the CLI alone** (missing
    `--seed-provenance` flag). Section 6 gives the exact Python workaround.
-3. **SDPA:** the bench launcher sets `MOE_SDPA=1`, but nothing in this repo
-   consumes that variable, and the bench adapter rejects a Megatron checkout
-   with the SDPA patch applied. So on the bench path, attention runs the
-   manual masked-softmax path, not SDPA. The 27.65 s/step winner number was
-   measured WITH SDPA. Manual attention measured 38–43 s/step in validation.
-   **Session time estimates in this guide use the SDPA number; budget for
-   slower until Wave 0 measures the real bench-path speed.** Fixing this is a
-   code decision, not an operator step. Do not hand-apply the SDPA patch
-   before a bench sweep — preflight/adapter verification will reject it.
+3. **SDPA (wired into the bench patch verifier; pending Wave 0 GPU run):**
+   The bench launcher sets `MOE_SDPA=1`, and the bench adapter now
+   requires and verifies **both** `megatron-sdpa-attention.patch`
+   (`dot_product_attention.py`) and `megatron-mlp-view-safe-output-bias.patch`
+   (`mlp.py`) in `src/moe_bench/bench/adapters/patches/`. Running without
+   `MOE_SDPA=1` or without both patches fails closed at worker start
+   (the unpatched manual fp32 softmax path OOMs without recompute on
+   T4 15 GB, measured Stage 2b). The 27.65 s/step winner number was
+   measured WITH SDPA; Wave 0 also runs `t4_perf_probe.py` to size
+   unaligned expert GEMMs, mask overhead, and sync gaps before Wave 1.
 4. **Export to Hugging Face and the hard-abort check have no CLI.** Exact
    Python snippets are given in Sections 10 and 9. The actual HF upload is
    manual (Section 10).
@@ -343,21 +344,43 @@ expert-winner HEAD in your session notes; resume checks compare it.
 and can replace Colab's CUDA torch. Install missing deps only, by name,
 if an import error names one.
 
-### Cell 4 — Apply the compatibility patch to Megatron (manual, required)
+### Cell 4 — Apply BOTH required patches to Megatron (manual, required)
 
-The bench adapter requires exactly one patch on the pinned checkout:
-`megatron-mlp-view-safe-output-bias.patch`. Nothing applies it for you,
-and preflight will NOT catch its absence — workers crash at start instead.
+The bench adapter requires exactly two patches on the pinned checkout:
+`megatron-sdpa-attention.patch` (`dot_product_attention.py`) and
+`megatron-mlp-view-safe-output-bias.patch` (`mlp.py`). Nothing applies
+them automatically; use `apply_patch` or `git apply` both, and verify
+exactly two modified files are listed.
 
 ```python
 %cd /content/Megatron-LM
+!git apply /content/expert-winner/src/moe_bench/bench/adapters/patches/megatron-sdpa-attention.patch
 !git apply /content/expert-winner/src/moe_bench/bench/adapters/patches/megatron-mlp-view-safe-output-bias.patch
 !git status --short
 ```
 
-Expect exactly one modified file listed. If `git apply` says already
-applied, check `git status --short` shows that one file and move on.
-Do NOT apply the SDPA patch on the bench path (see Honesty box, item 3).
+Expect exactly two modified files:
+`megatron/core/transformer/dot_product_attention.py` and
+`megatron/core/transformer/mlp.py`.
+
+### Cell 4b — Wave 0 T4 performance diagnostic (~90 s, once per T4 environment)
+
+```python
+%cd /content/expert-winner
+!python3 experiments/megatron_feedback/t4_perf_probe.py
+```
+
+Sizes unaligned expert GEMMs (`c_e % 8 != 0`), SDPA mask alloc/H2D
+scalar copies (`bool ~mask` vs cached fp16 vs current patch), router
+`argsort`/`topk`, NaN-check sync drains, deterministic micro-ops, and
+GPU clocks/power before burning Wave 1 time.
+
+*(Adapter performance hooks already active: SDPA mask conversion cache
+eliminating 11/12 allocations and 1,536 pageable H2D scalar copies/step;
+duplicate post-loop step-100 validation skipped automatically — `summary.py`
+parses the in-loop step-100 validation line; `preflight` now checks the
+exact combined SDPA+MLP patch diff hash. If Cell 4b confirms SM75 unaligned
+GEMM slowdown, test opt-in `MOE_BENCH_PAD_EXPERTS_TO=8` or `16`.)*
 
 ### Cell 5 — Build helpers_cpp
 

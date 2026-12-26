@@ -82,7 +82,7 @@ def build_export_manifest(
         raise BenchError(f"export unit dir {unit_dir} does not exist.")
     if files is None:
         paths = _unit_files(unit_dir)
-        relative = [str(p.relative_to(unit_dir)) for p in paths]
+        relative = [p.relative_to(unit_dir).as_posix() for p in paths]
     else:
         if isinstance(files, (str, bytes)) or not files:
             raise BenchError("export files must be a non-empty sequence.")
@@ -97,7 +97,7 @@ def build_export_manifest(
                 )
             if candidate.name == MANIFEST_FILENAME:
                 raise BenchError("the manifest cannot list itself.")
-            relative.append(str(candidate))
+            relative.append(candidate.as_posix())
         if len(set(relative)) != len(relative):
             raise BenchError("duplicate export file entries.")
         paths = [unit_dir / rel for rel in relative]
@@ -193,7 +193,7 @@ def verify_export_manifest(unit_dir: Path, manifest: Mapping[str, Any]) -> dict:
         if hashing.sha256_file(path) != entry.get("sha256"):
             raise BenchError(f"export file {rel} sha256 drifted from manifest.")
     on_disk = {
-        str(p.relative_to(unit_dir)) for p in _unit_files(unit_dir)
+        p.relative_to(unit_dir).as_posix() for p in _unit_files(unit_dir)
     }
     extra = on_disk - listed
     if extra:

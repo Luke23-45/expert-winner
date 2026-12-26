@@ -162,6 +162,10 @@ PINNED_FIXTURE: dict[str, str] = {
         # the pinned revision; ArgumentGroupFactory generates them from
         # the TransformerConfig dataclass fields above.
     ),
+    "megatron/core/transformer/dot_product_attention.py": (
+        "class DotProductAttention(MegatronModule):\n"
+        "        output_size = (query.size(1), query.size(2), query.size(0), key.size(0))\n"
+    ),
     "megatron/core/transformer/mlp.py": (
         "        self, hidden_states: torch.Tensor, "
         "per_token_scale: torch.Tensor | None = None, **kwargs\n"
@@ -169,7 +173,7 @@ PINNED_FIXTURE: dict[str, str] = {
         "            intermediate_parallel\n"
         "        )\n"
         "        if per_token_scale is not None and output_bias is not None:\n"
-        "            output += output_bias.unsqueeze(0) * per_token_scale.unsqueeze(-1)\n"
+        "            output = output + output_bias.unsqueeze(0) * per_token_scale.unsqueeze(-1)\n"
     ),
 }
 

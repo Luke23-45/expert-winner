@@ -157,7 +157,7 @@ def estimate_qb_bias(
     rank = torch.ceil(target).to(dtype=torch.int64)
     cumulative = global_histogram.cumsum(dim=-1)
     selected_bin = torch.searchsorted(
-        cumulative.contiguous(), rank.expand(experts, 1)
+        cumulative.contiguous(), rank.expand(experts, 1).contiguous()
     ).squeeze(-1)
     selected_bin = selected_bin.clamp_(max=bins - 1)
     cdf_before = torch.cat(

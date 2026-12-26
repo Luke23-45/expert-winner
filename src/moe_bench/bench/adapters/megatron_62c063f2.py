@@ -399,6 +399,239 @@ _IN_OPTIMIZER_STEP = False
 # still initial there; the optimizer has not stepped).
 _FIRST_BATCH_HASH: str | None = None
 _PAIRING_WRITTEN = False
+# Single-entry strong-ref cache for the converted FP16 SDPA additive mask:
+# (source_mask, source_version, dtype, device, additive_fp16_mask). Holding
+# the source tensor prevents allocator reuse / data_ptr aliasing while keeping
+# memory bounded to at most one [1, 1, S, S] FP16 tensor (~8.4 MiB).
+_SDPA_MASK_CACHE: tuple[torch.Tensor, int, torch.dtype, torch.device, torch.Tensor] | None = None
+_EVALUATED_VALID_ITERS: set[int] = set()
+
+
+def _parse_pad_experts_multiple() -> int:
+    """Optional SM75 Tensor Core alignment padding for SequentialMLP (0/8/16)."""
+    raw = os.environ.get("MOE_BENCH_PAD_EXPERTS_TO", "").strip()
+    if raw in ("", "0"):
+        return 0
+    if raw in ("8", "16"):
+        return int(raw)
+    raise BenchError(
+        f"MOE_BENCH_PAD_EXPERTS_TO must be unset, '0', '8', or '16'; got {raw!r}."
+    )
+
+
+def _cached_sdpa_additive_mask(
+    attention_mask: torch.Tensor, dtype: torch.dtype, device: torch.device
+) -> torch.Tensor:
+    """Convert bool attention_mask (True=masked) once per microbatch with zero H2D copies."""
+    global _SDPA_MASK_CACHE
+    if attention_mask.dtype != torch.bool:
+        raise RuntimeError(
+            f"SDPA mask cache expected bool attention_mask (Megatron True=masked), "
+            f"got {attention_mask.dtype}."
+        )
+    version = attention_mask._version
+    if (
+        _SDPA_MASK_CACHE is not None
+        and _SDPA_MASK_CACHE[0] is attention_mask
+        and _SDPA_MASK_CACHE[1] == version
+        and _SDPA_MASK_CACHE[2] == dtype
+        and _SDPA_MASK_CACHE[3] == device
+    ):
+        return _SDPA_MASK_CACHE[4]
+    additive = torch.zeros(
+        attention_mask.shape, dtype=dtype, device=device
+    ).masked_fill_(attention_mask, -10000.0)
+    _SDPA_MASK_CACHE = (attention_mask, version, dtype, device, additive)
+    return additive
+
+
+def _install_sdpa_mask_cache_hook() -> None:
+    """Avoid 12x/mb torch.where + 1,536 pageable H2D scalar copies in DotProductAttention."""
+    dpa_module = importlib.import_module(
+        "megatron.core.transformer.dot_product_attention"
+    )
+    DPAClass = getattr(dpa_module, "DotProductAttention", None)
+    if DPAClass is None or getattr(DPAClass, "_moe_bench_sdpa_cache_installed", False):
+        return
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    original_forward = DPAClass.forward
+
+    def forward_with_cached_sdpa_mask(
+        self,
+        query,
+        key,
+        value,
+        attention_mask,
+        attn_mask_type=None,
+        attention_bias=None,
+        packed_seq_params=None,
+    ):
+        if os.environ.get("MOE_SDPA") != "1":
+            return original_forward(
+                self,
+                query,
+                key,
+                value,
+                attention_mask,
+                attn_mask_type=attn_mask_type,
+                attention_bias=attention_bias,
+                packed_seq_params=packed_seq_params,
+            )
+        assert packed_seq_params is None, (
+            "Packed sequence is not supported by DotProductAttention."
+        )
+        assert attention_bias is None, (
+            "Attention bias is not supported for DotProductAttention."
+        )
+        if (
+            self.num_attention_heads_per_partition
+            // self.num_query_groups_per_partition
+            > 1
+        ):
+            repeat = (
+                self.num_attention_heads_per_partition
+                // self.num_query_groups_per_partition
+            )
+            key = key.repeat_interleave(repeat, dim=2)
+            value = value.repeat_interleave(repeat, dim=2)
+        q = query.permute(1, 2, 0, 3)
+        k = key.permute(1, 2, 0, 3)
+        v = value.permute(1, 2, 0, 3)
+        attn_mask = (
+            None
+            if attention_mask is None
+            else _cached_sdpa_additive_mask(attention_mask, q.dtype, q.device)
+        )
+        dropout_p = self.config.attention_dropout if self.training else 0.0
+        with sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
+            out = torch.nn.functional.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                attn_mask=attn_mask,
+                dropout_p=dropout_p,
+                is_causal=False,
+                scale=self.softmax_scale,
+            )
+        return (
+            out.permute(2, 0, 1, 3)
+            .contiguous()
+            .view(query.size(0), query.size(1), self.hidden_size_per_partition)
+        )
+
+    DPAClass.forward = forward_with_cached_sdpa_mask
+    DPAClass._moe_bench_sdpa_cache_installed = True
+
+
+def _install_expert_padding_hook(align: int) -> None:
+    """Opt-in zero-padding of SequentialMLP expert token slices to align (8/16).
+
+    With add_bias_linear=False and GELU(0)=0, trailing zero rows contribute
+    exact zeros to forward outputs and receive zero upstream gradient after
+    slicing ``output[:n]``. Targets SM75 HMMA FP16 Tensor Core alignment.
+    """
+    if align not in (8, 16):
+        return
+    experts_module = importlib.import_module("megatron.core.transformer.moe.experts")
+    SeqMLP = getattr(experts_module, "SequentialMLP", None)
+    if SeqMLP is None or getattr(SeqMLP, "_moe_bench_pad_installed", False):
+        return
+    original_forward = SeqMLP.forward
+
+    def forward_with_aligned_slices(
+        self,
+        permuted_local_hidden_states: torch.Tensor,
+        tokens_per_expert: torch.Tensor,
+        permuted_probs: torch.Tensor,
+    ):
+        if (
+            self.config.fp8
+            or self.config.fp4
+            or self.config.moe_apply_probs_on_input
+            or self.num_local_experts == 1
+        ):
+            return original_forward(
+                self, permuted_local_hidden_states, tokens_per_expert, permuted_probs
+            )
+        if getattr(self.config, "add_bias_linear", False):
+            raise RuntimeError(
+                "MOE_BENCH_PAD_EXPERTS_TO requires --disable-bias-linear so "
+                "zero-padded rows remain mathematically exact zeros."
+            )
+        counts = tokens_per_expert.tolist()
+        tokens_list = torch.split(permuted_local_hidden_states, counts)
+        probs_list = torch.split(permuted_probs, counts)
+        output_local_list = []
+        for expert, tokens, probs in zip(self.local_experts, tokens_list, probs_list):
+            n_tok = tokens.shape[0]
+            pad = (align - (n_tok % align)) % align if n_tok > 0 else 0
+            if pad > 0:
+                padded_tokens = torch.nn.functional.pad(tokens, (0, 0, 0, pad))
+                padded_probs = torch.nn.functional.pad(probs, (0, pad))
+                out, _ = expert(padded_tokens, padded_probs)
+                out = out[:n_tok]
+            else:
+                out, _ = expert(tokens, probs)
+            output_local_list.append(out)
+        return torch.cat(output_local_list, dim=0), None
+
+    SeqMLP.forward = forward_with_aligned_slices
+    SeqMLP._moe_bench_pad_installed = True
+
+
+def _install_dedup_post_loop_eval_hook() -> None:
+    """Skip Megatron's duplicate post-loop validation at the exact same iteration.
+
+    In pinned 62c063f2, --train-iters 100 --eval-interval 50 runs validation
+    in-loop at iterations 50 and 100 (training.py:5399) AND again post-loop
+    at iteration 100 (training.py:2167) on identical weights.
+    """
+    training_module = importlib.import_module("megatron.training.training")
+    original_eval = getattr(training_module, "evaluate_and_print_results", None)
+    if original_eval is None or getattr(
+        original_eval, "_moe_bench_dedup_installed", False
+    ):
+        return
+
+    def dedup_evaluate_and_print_results(
+        prefix,
+        forward_step_func,
+        data_iterator,
+        model,
+        iteration,
+        *args,
+        is_test=False,
+        **kwargs,
+    ):
+        if not is_test:
+            step = int(iteration)
+            if prefix == f"iteration {step}":
+                _EVALUATED_VALID_ITERS.add(step)
+            elif (
+                prefix == f"iteration {step} on validation set"
+                and step in _EVALUATED_VALID_ITERS
+            ):
+                if int(os.environ.get("RANK", "0")) == 0:
+                    print(
+                        f"[moe_bench] skipping duplicate post-loop validation "
+                        f"at iteration {step} (already evaluated in-loop)",
+                        flush=True,
+                    )
+                return None
+        return original_eval(
+            prefix,
+            forward_step_func,
+            data_iterator,
+            model,
+            iteration,
+            *args,
+            is_test=is_test,
+            **kwargs,
+        )
+
+    dedup_evaluate_and_print_results._moe_bench_dedup_installed = True
+    training_module.evaluate_and_print_results = dedup_evaluate_and_print_results
 
 
 def _collect_named_parameters(model: Any, get_wrapped: Any) -> dict[str, Any]:
@@ -700,19 +933,26 @@ def collect_router_modules(model: list, get_wrapped: Any) -> list:
 
 def install() -> None:
     """Install the guarded hooks; called once per torchrun worker process."""
-    global _INSTALLED, _CONFIG, _FIRST_BATCH_HASH, _PAIRING_WRITTEN
+    global _INSTALLED, _CONFIG, _FIRST_BATCH_HASH, _PAIRING_WRITTEN, _SDPA_MASK_CACHE
     if _INSTALLED or os.environ.get("MOE_BENCH_EXPERIMENT") != "1":
         return
     config = config_from_env()
     _CONFIG = config
     _FIRST_BATCH_HASH = None
     _PAIRING_WRITTEN = False
+    _SDPA_MASK_CACHE = None
+    _EVALUATED_VALID_ITERS.clear()
     root = Path(os.environ["MEGATRON_ROOT"]).resolve()
 
     # Fail-closed guards, in order: source identity, patch state, Gate-1
-    # audit, then the runtime requirements.
+    # audit, SDPA gate, then the runtime requirements.
     verify_checkout(root)
     gate_audit(audit_pinned_source(root))
+    if os.environ.get("MOE_SDPA") != "1":
+        raise BenchError(
+            "MOE_SDPA must be '1' for the single-T4 bench path; the unpatched "
+            "manual fp32 softmax attention OOMs without recompute (Stage 2b)."
+        )
     if not torch.cuda.is_available():
         raise BenchError(
             "CUDA is unavailable in this worker; the experiment does not "
@@ -1220,6 +1460,11 @@ def install() -> None:
     finalize_module._update_router_expert_bias = update_router_bias
 
     _wrap_optimizer_classes(optimizer_module)
+    pad_experts_multiple = _parse_pad_experts_multiple()
+    _install_sdpa_mask_cache_hook()
+    if pad_experts_multiple:
+        _install_expert_padding_hook(pad_experts_multiple)
+    _install_dedup_post_loop_eval_hook()
 
     if int(os.environ.get("RANK", "0")) == 0:
         runtime = {
@@ -1235,6 +1480,9 @@ def install() -> None:
             "run_id": config.run_id,
             "seed": config.seed,
             "plan_kind": config.plan_kind,
+            "sdpa_mask_cache": True,
+            "pad_experts_multiple": pad_experts_multiple,
+            "dedup_post_loop_eval": True,
             "method_parameters": {
                 "histogram_bins": config.qb_histogram_bins,
                 "integral_gain": config.id_integral_gain,

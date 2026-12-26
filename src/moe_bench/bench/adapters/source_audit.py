@@ -200,12 +200,24 @@ SOURCE_ANCHORS: tuple[SourceAnchor, ...] = (
         "TransformerConfig fields (anchored in transformer_config.py)",
     ),
     SourceAnchor(
+        "megatron/core/transformer/dot_product_attention.py",
+        (
+            "class DotProductAttention(MegatronModule):",
+            "output_size = (query.size(1), query.size(2), query.size(0), key.size(0))",
+        ),
+        "local DotProductAttention path targeted by the env-gated SDPA patch",
+    ),
+    SourceAnchor(
         "megatron/core/transformer/mlp.py",
         (
             "self, hidden_states: torch.Tensor, "
             "per_token_scale: torch.Tensor | None = None, **kwargs",
             "output, output_bias = apply_module(self.linear_fc2)(",
-            "output += output_bias.unsqueeze(0) * "
+            # verify_checkout() runs immediately before audit_pinned_source()
+            # and requires megatron-mlp-view-safe-output-bias.patch to be
+            # applied; anchoring the pre-patch `output += ...` line made
+            # adapter.install() mathematically impossible to pass.
+            "output = output + output_bias.unsqueeze(0) * "
             "per_token_scale.unsqueeze(-1)",
         ),
         "the expert-MLP path patched for the view-safe out-of-place add",

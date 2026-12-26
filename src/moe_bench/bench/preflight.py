@@ -143,6 +143,25 @@ def check_megatron_checkout(
             "commit matches; patch content hash not recorded here (verify at "
             "adapter import time)",
         )
+    # When given the real pinned combined patch digest, verify the exact
+    # patch bytes (catching unpatched, partial, or tampered checkouts before
+    # launching workers). Other placeholder strings keep the path-only check
+    # for unit-test fixtures that cannot manufacture the pinned commit.
+    from moe_bench.bench.adapters.patch import (
+        COMBINED_PATCH_SHA256,
+        verify_checkout,
+    )
+
+    if patch_sha256 == COMBINED_PATCH_SHA256:
+        try:
+            verify_checkout(root)
+        except BenchError as exc:
+            return PreflightResult(name, FAIL, str(exc))
+        return PreflightResult(
+            name,
+            PASS,
+            f"commit and exact SDPA+MLP patch diff verified ({sorted(set(allowed_patch_paths))})",
+        )
     return PreflightResult(
         name,
         PASS,

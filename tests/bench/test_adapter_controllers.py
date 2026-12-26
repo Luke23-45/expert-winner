@@ -269,12 +269,27 @@ def _install_fake_megatron(monkeypatch, tmp_path: Path):
 
     parallel_mod = types.ModuleType("megatron.core.parallel_state")
     parallel_mod.get_tensor_and_data_parallel_group = lambda with_context_parallel=True: None
-    parallel_mod.get_model_parallel_group = lambda check_initialized=True: None
+    parallel_mod.get_model_parallel_group = lambda check_initialized=False: None
+
+    dpa_mod = types.ModuleType("megatron.core.transformer.dot_product_attention")
+
+    class FakeDotProductAttention:
+        _moe_bench_sdpa_cache_installed = False
+
+        def forward(self, *args, **kwargs):
+            raise AssertionError("original forward should not run when MOE_SDPA=1")
+
+    dpa_mod.DotProductAttention = FakeDotProductAttention
+
+    training_pkg = types.ModuleType("megatron.training")
+    training_mod = types.ModuleType("megatron.training.training")
+    training_mod.evaluate_and_print_results = lambda *a, **kw: ("ran", a[0])
 
     for name, mod in (
         ("megatron", megatron_pkg),
         ("megatron.core", core_pkg),
         ("megatron.core.transformer", transformer_pkg),
+        ("megatron.core.transformer.dot_product_attention", dpa_mod),
         ("megatron.core.transformer.module", module_mod),
         ("megatron.core.transformer.moe", moe_pkg),
         ("megatron.core.transformer.moe.moe_utils", moe_utils_mod),
@@ -285,6 +300,8 @@ def _install_fake_megatron(monkeypatch, tmp_path: Path):
         ("megatron.core.optimizer.optimizer", opt_mod),
         ("megatron.core.utils", utils_mod),
         ("megatron.core.parallel_state", parallel_mod),
+        ("megatron.training", training_pkg),
+        ("megatron.training.training", training_mod),
     ):
         monkeypatch.setitem(sys.modules, name, mod)
 
@@ -305,6 +322,8 @@ def _install_fake_megatron(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(adapter, "_UPDATE_COUNTER", {"step": 0})
     monkeypatch.setattr(adapter, "_FIRST_BATCH_HASH", None)
     monkeypatch.setattr(adapter, "_PAIRING_WRITTEN", False)
+    monkeypatch.setattr(adapter, "_SDPA_MASK_CACHE", None)
+    monkeypatch.setattr(adapter, "_EVALUATED_VALID_ITERS", set())
     monkeypatch.setattr(adapter.atexit, "register", lambda fn: None)
 
     return types.SimpleNamespace(
@@ -313,6 +332,8 @@ def _install_fake_megatron(monkeypatch, tmp_path: Path):
         finalize_mod=finalize_mod,
         opt_mod=opt_mod,
         module_mod=module_mod,
+        dpa_mod=dpa_mod,
+        training_mod=training_mod,
     )
 
 
@@ -325,6 +346,7 @@ def _setup_env(monkeypatch, fake_root: Path, tel_dir: Path, arm: str, **extra: s
         "MOE_BENCH_RUN_ID": "cell-test",
         "MOE_BENCH_SEED": "17",
         "MEGATRON_ROOT": str(fake_root),
+        "MOE_SDPA": "1",
     }
     env.update(extra)
     for key in (
