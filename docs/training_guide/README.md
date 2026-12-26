@@ -3,6 +3,11 @@
 This directory groups the research scope, method implementation notes, and
 benchmark execution references for the MoE experiments.
 
+**Start here to run training: [TRAINING_GUIDE.md](TRAINING_GUIDE.md)** —
+the complete operator guide: frozen design, Colab setup, Wave 0 gates,
+Waves 1–3 unit order, per-run verification, HF export, analysis, and
+failure table, with exact copy-paste commands.
+
 ## Research questions and comparisons
 
 Start with [Research ideas and claims](research/research_ideas_and_claims.md)
