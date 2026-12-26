@@ -648,6 +648,9 @@ Do not call a unit session-safe from early-step timing alone. Schedule it
 only when the p90-based bound plus measured evaluation/setup/export
 allowances leaves at least 30 minutes spare; otherwise split by capacity.
 
+Measured pilot result and current scheduling bound:
+[Timing known so far](execution/timing_known_so_far.md).
+
 
 ---
 

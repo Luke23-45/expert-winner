@@ -30,3 +30,5 @@ with the remaining admission and runtime verification requirements.
   explains the checked-in experiment definition and generated plan.
 - [Sweep runner architecture](execution/sweep_runner_architecture.md)
   describes dry runs, preflight, attempts, resume, and output tracking.
+- [Timing known so far](execution/timing_known_so_far.md)
+  records the verified pilot step times, scheduling bound, and unknowns.
