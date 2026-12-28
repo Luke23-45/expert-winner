@@ -1,0 +1,1223 @@
+{
+  "cell_count": 120,
+  "cells": [
+    {
+      "arm_id": "M6",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "01d2e5bd4112f91b",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "071a16c7d8cde472",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "07e8154074df640e",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "0ba430dcb2ea0b3e",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "12849a43ffc6c752",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "1363923b263f5f0d",
+      "is_primary_cell": true,
+      "seed": 202
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "141d807a79cd1df0",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "1573b4569e71662f",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "1628c3c4d88831eb",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "177ab96de21e9f2b",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "1f65449a01051d57",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "1fbab22ad431dee0",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "1fc8cec11b115b22",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "27077b2104827f1f",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "27f2dc65ad5aa509",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "2919948f2a6066e4",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "29a2541e40d5ce77",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "2a108e9eb6a83c81",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "3155e17227d7f43a",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "318e511172573d56",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "31e6a081e9182775",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "33c8060b10b8e132",
+      "is_primary_cell": true,
+      "seed": 17
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "36a412b3b68af9e6",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "36f4f770d9db7bdd",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "37c4e32ae98f83a2",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "39701010384ca58e",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "3a378948ca4e5f75",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "3b156547744139ab",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "3c7acffa52077910",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "3fb4a5ac4965ace7",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "3fd23dd5120aabf1",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "404b3147eb34efa4",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "408b1bb52ef0f818",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "42d2962cd5e44ecc",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "43cf216f5c16a113",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "45c50ceaf731696a",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "46ccc9aef76d6b22",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "497664b6a837939e",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "4a003ca88ed9642d",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "4d38c9b41931deaf",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "540e342ba5abf677",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "561afe433aa249ff",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "567ade60b46ff6af",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "575317d3e05a8f88",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "5a7e9424c66cfc5a",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "5c184e89fed73122",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "5c9a6e5a8eac86de",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "5d6dbae22661ef2e",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "5db26d10a48dc91a",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "5e0e1b3e51a343fa",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "627030c427018ec6",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "64007e7309533fd2",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "65d4bc5c140e9c2c",
+      "is_primary_cell": true,
+      "seed": 17
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "67f47e1defb30669",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "6a289b278883efe2",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "6edbe4405b796cf0",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "71b7605cfdb4013d",
+      "is_primary_cell": true,
+      "seed": 101
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "79e83818f6166931",
+      "is_primary_cell": true,
+      "seed": 101
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "7a5aec43b43ee5a0",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "7f1e1c05fe6986ac",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "81f5ea3ddf827eec",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "8296eaf2e551c588",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "82f541c8d773efcd",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "8406205a65dea27c",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "84540c09d16dfbef",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "8512965168199a05",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "867cb2d894a7bc0f",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "87e52c4b8add24bd",
+      "is_primary_cell": true,
+      "seed": 42
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "88798c3f8f6eda34",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "8bce4b90175e6574",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "8d14763e511603a2",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "90f33e47826410e0",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "9309aebd018b6f2b",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "93eed28b3ca5a5cb",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "965840595f8d1ae3",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "992060c7ab091a91",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "9b6f2386a5f4afdf",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "9f3c723f41220f69",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "a0d044631294b5e0",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "a158ffc4a5ec744b",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "a39dfb154d382b4e",
+      "is_primary_cell": true,
+      "seed": 42
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "a57cf8d334848ecc",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "a7021658310ddde0",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "afd82f69a8685320",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "b1bfc0b5bc8381ab",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "b54ed5622cc6e461",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "ba1151ee87928926",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "bcb8bb60f0b93c2f",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "c19181c34ed6798c",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "c35577f42c3fa7a2",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "c46b2f6e9c84da41",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "c7873f972fba7bd6",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "c7a0e9d705d5dbba",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "cae7cd3d6d091104",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "cb5486aabef5ad33",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "d050416439b856f3",
+      "is_primary_cell": true,
+      "seed": 23
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "d33bac1464d8c2bb",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "d5305c4e77cf791f",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "d553ff2fb2133450",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "d6addd8cd1e21370",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "d8ad0bb18e2b6f89",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "de0dc3e0d31a9bee",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "de34a9039e0ba124",
+      "is_primary_cell": true,
+      "seed": 202
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "df6e0c430550cf63",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "e3ce781935bb0b41",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "e3ed93b47e561feb",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "e65e2dcbd3662d15",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M0",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "e79b5089c2b59932",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "eb674035f1ed66e9",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "ec73379922328921",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "f78bb3390f512493",
+      "is_primary_cell": false,
+      "seed": 202
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 0.75,
+      "capacity_name": "stress_075",
+      "cell_id": "f82596c1b25a2bbf",
+      "is_primary_cell": true,
+      "seed": 23
+    },
+    {
+      "arm_id": "M4",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "f83248e333c20843",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M6",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "f8d3ef26d9741194",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M1",
+      "capacity_factor": 1.0,
+      "capacity_name": "nominal_100",
+      "cell_id": "f974491b86424ba1",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "fba24bed449abfff",
+      "is_primary_cell": false,
+      "seed": 17
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "fc66e9ba7a2de13b",
+      "is_primary_cell": false,
+      "seed": 23
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": 1.25,
+      "capacity_name": "slack_125",
+      "cell_id": "fee1c8079162a24c",
+      "is_primary_cell": false,
+      "seed": 42
+    },
+    {
+      "arm_id": "M2",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "ff036bde74d383fd",
+      "is_primary_cell": false,
+      "seed": 101
+    },
+    {
+      "arm_id": "M3",
+      "capacity_factor": null,
+      "capacity_name": "disabled",
+      "cell_id": "ff9b55f92b54a672",
+      "is_primary_cell": false,
+      "seed": 42
+    }
+  ],
+  "generated_at_utc": "2026-12-28T08:26:37Z",
+  "moe_bench_version": "0.1.0",
+  "plan_kind": "confirmatory",
+  "protocol": {
+    "adam_beta1": 0.9,
+    "adam_beta2": 0.999,
+    "adam_eps": 1e-08,
+    "arm_ids": [
+      "M0",
+      "M1",
+      "M2",
+      "M3",
+      "M4",
+      "M6"
+    ],
+    "arm_params": {
+      "M0": {
+        "expert_bias_mode": "zero_init_measurement_only_never_updated",
+        "score_space": "sigmoid"
+      },
+      "M1": {
+        "aux_loss_coeff": 0.01,
+        "aux_loss_scope": "per_microbatch_forward",
+        "expert_bias_mode": "zero_init_measurement_only_never_updated",
+        "gate_evidence": {
+          "gpu_smoke_checklist": [
+            {
+              "capacity_factor": 0.75,
+              "capacity_name": "stress_075",
+              "evidence_ref": null,
+              "seed": 999,
+              "status": "pending"
+            },
+            {
+              "capacity_factor": null,
+              "capacity_name": "disabled",
+              "evidence_ref": null,
+              "seed": 999,
+              "status": "pending"
+            },
+            {
+              "capacity_factor": 1.0,
+              "capacity_name": "nominal_100",
+              "evidence_ref": null,
+              "seed": 999,
+              "status": "pending"
+            },
+            {
+              "capacity_factor": 1.25,
+              "capacity_name": "slack_125",
+              "evidence_ref": null,
+              "seed": 999,
+              "status": "pending"
+            }
+          ],
+          "status": "pending"
+        },
+        "load_balancing_type": "aux_loss",
+        "score_space": "sigmoid"
+      },
+      "M2": {
+        "bias_init": "zero",
+        "bias_update_rate": 0.001,
+        "score_space": "sigmoid"
+      },
+      "M3": {
+        "bias_init": "zero",
+        "bias_update_rate": 0.001,
+        "score_space": "sigmoid"
+      },
+      "M4": {
+        "aggregation_scope": "global_batch",
+        "algorithm_version": "kimi_k3_report_v2",
+        "bias_centering": "zero_mean",
+        "bias_init": "zero",
+        "bias_space": "sigmoid_score_plus_bias_selection_only",
+        "cutoff": "top_k_plus_one_biased_score",
+        "gate_evidence": {
+          "gpu_smoke_checklist": [
+            {
+              "capacity_factor": 0.75,
+              "capacity_name": "stress_075",
+              "evidence_ref": null,
+              "seed": 999,
+              "status": "pending"
+            },
+            {
+              "capacity_factor": null,
+              "capacity_name": "disabled",
+              "evidence_ref": null,
+              "seed": 999,
+              "status": "pending"
+            },
+            {
+              "capacity_factor": 1.0,
+              "capacity_name": "nominal_100",
+              "evidence_ref": null,
+              "seed": 999,
+              "status": "pending"
+            },
+            {
+              "capacity_factor": 1.25,
+              "capacity_name": "slack_125",
+              "evidence_ref": null,
+              "seed": 999,
+              "status": "pending"
+            }
+          ],
+          "status": "pending"
+        },
+        "histogram_bin_width": "(bias_max_minus_bias_min_plus_2)_over_histogram_bins",
+        "histogram_bins": 1000,
+        "histogram_bounds": "current_bias_min_minus_1_to_current_bias_max_plus_1",
+        "histogram_scope": "pooled_global_batch_tp_dp_cp",
+        "implementation": "kimi_k3_global_histogram",
+        "mixture_weights": "unbiased_sigmoid_scores",
+        "padding_mask": "excluded_from_histogram",
+        "quantile_estimator": "pooled_histogram_linear_within_bin",
+        "rank_convention": "first_bin_cdf_at_least_ceil_target",
+        "reduction_group": "pinned_tp_dp_cp",
+        "required_bias_definition": "top_k_plus_one_biased_score_cutoff_minus_sigmoid_score",
+        "score_space": "sigmoid",
+        "tie_policy": "pinned_torch_topk",
+        "update_interval": "global_training_step"
+      },
+      "M6": {
+        "aggregation_scope": "global_training_step",
+        "algorithm_version": "id_balancing_v2",
+        "bias_centering": "zero_mean",
+        "bias_init": "zero",
+        "bias_space": "sigmoid_score_plus_bias_selection_only",
+        "checkpoint_state": "persistent_previous_error_buffer_fp32",
+        "derivative_gain": 0.006,
+        "derivative_gate": "previous_error_times_delta_positive",
+        "empty_batch": "preserve_state",
+        "error_definition": "(mean_count_minus_count)_over_mean_count",
+        "gate_evidence": {
+          "gpu_smoke_checklist": [
+            {
+              "capacity_factor": 0.75,
+              "capacity_name": "stress_075",
+              "evidence_ref": null,
+              "seed": 999,
+              "status": "pending"
+            },
+            {
+              "capacity_factor": null,
+              "capacity_name": "disabled",
+              "evidence_ref": null,
+              "seed": 999,
+              "status": "pending"
+            },
+            {
+              "capacity_factor": 1.0,
+              "capacity_name": "nominal_100",
+              "evidence_ref": null,
+              "seed": 999,
+              "status": "pending"
+            },
+            {
+              "capacity_factor": 1.25,
+              "capacity_name": "slack_125",
+              "evidence_ref": null,
+              "seed": 999,
+              "status": "pending"
+            }
+          ],
+          "status": "pending"
+        },
+        "input_signal": "requested",
+        "integral_gain": 0.006,
+        "previous_error_init": "zero",
+        "reduction_group": "pinned_tp_dp_cp",
+        "score_space": "sigmoid",
+        "update_interval": "global_training_step"
+      }
+    },
+    "attention_dropout": 0.1,
+    "bootstrap_replicates": 10000,
+    "bootstrap_seed": 0,
+    "capacity_names": [
+      "disabled",
+      "slack_125",
+      "nominal_100",
+      "stress_075"
+    ],
+    "clip_grad": 1.0,
+    "data_manifest_sha256": "b29740f8ed9bd4fc4efd15c0643506de74dd67096b5f770d207ba5f4102b3775",
+    "eval_data_policy": "validation_only_test_untouched",
+    "eval_interval": 50,
+    "eval_iters": 10,
+    "evaluation_window": [
+      51,
+      100
+    ],
+    "ffn_hidden_size": 3072,
+    "global_batch_size": 64,
+    "hidden_dropout": 0.1,
+    "init_method_std": 0.02,
+    "learning_rate": 0.0003,
+    "log_interval": 10,
+    "lr_decay_iters": 100,
+    "lr_decay_style": "cosine",
+    "lr_warmup_iters": 10,
+    "max_position_embeddings": 2048,
+    "micro_batch_size": 1,
+    "min_learning_rate": 3e-05,
+    "model": {
+      "experts": 8,
+      "hidden_size": 768,
+      "moe_layers": 12,
+      "sequence_length": 2048,
+      "top_k": 2
+    },
+    "moe_ffn_hidden_size": 3072,
+    "moe_token_dispatcher_type": "allgather",
+    "moe_token_drop_policy": "probs",
+    "num_attention_heads": 12,
+    "plan_kind": "confirmatory",
+    "position_embedding_type": "learned_absolute",
+    "primary_alpha": 0.05,
+    "primary_hypothesis": "mean_d_greater_than_zero",
+    "primary_outcome": "requested_tv_m2_minus_m3_cf_075",
+    "protocol_name": "moe-feedback-bench-v1",
+    "secondary_outcome": "validation_nll_non_inferiority",
+    "seed_pairing": "D8: a seed is a joint initialization + data-order replicate; all arms and all capacity conditions are paired within the same seed.",
+    "seed_provenance": "power-calculated",
+    "seeds": [
+      17,
+      23,
+      42,
+      101,
+      202
+    ],
+    "source_manifest_name": "benchmark_protocol.json",
+    "source_manifest_sha256": "96f9fbe2af757ab37842795f2f810b83500f6c370dec4ef6af0a053455a3cb60",
+    "stopping_rule": "anti-peeking: once Wave 1 passes the technical gates, all 5 confirmatory seeds run to completion; never stop early because early seeds look good or bad. Only the hard technical abort rules (disabled M2!=M3 identity, skipped_iters>0, requested-count sum mismatch, no saturation at cf 0.75) may stop the sweep.",
+    "supporting_metrics": [
+      "requested_max_vio",
+      "requested_min_vio",
+      "requested_cv",
+      "utr",
+      "der",
+      "drop_rate",
+      "saturation_fraction",
+      "bias_divergence",
+      "bias_activity"
+    ],
+    "token_budget": 13107200,
+    "train_iters": 100,
+    "transformer_impl": "local",
+    "weight_decay": 0.1
+  },
+  "protocol_hash": "e855f59a116ff8367663ab0056c97d8b60e6ab679b7518535784c0c11116caf4",
+  "protocol_source": {
+    "name": "benchmark_protocol.json",
+    "sha256": "96f9fbe2af757ab37842795f2f810b83500f6c370dec4ef6af0a053455a3cb60"
+  }
+}

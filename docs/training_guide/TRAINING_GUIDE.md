@@ -74,9 +74,12 @@ M2 vs M3 is the core contrast: same controller, only the signal source
 differs. M0/M1 are context. M4/M6 test whether stronger controllers beat
 the fixed sign update once censoring is fixed.
 
-**Gated arms (M1, M4, M6)** cannot enter a confirmatory plan until their
-gate evidence is recorded: a seed-999 GPU smoke at all 4 capacities, all
-passed, with distinct evidence references. That is Wave 0's job (Section 7).
+**Gated arms (M1, M4, M6)** sit in the locked confirmatory `plan.json`
+(repo root) with pending gate evidence. Their confirmatory cells refuse
+to launch until evidence is recorded: a seed-999 GPU smoke at all 4
+capacities, all passed, with distinct evidence references. That is
+Wave 0's job (Section 7). Gate outcome is evidence/output, not design;
+the plan file never stores `complete`.
 
 ### Primary outcome (the one confirmatory test)
 
@@ -547,54 +550,26 @@ files is manual; consuming them is CLI/Python below. Never write
 `"passed"` for a smoke that did not actually pass. That is fabrication
 and it poisons the whole sweep.
 
-### 6.5 Confirmatory plan (complete, 120 cells) — Python workaround
+### 6.5 Locked confirmatory plan (repo root `plan.json`, 120 cells)
 
-The CLI has no `--seed-provenance` flag, so a CLI plan always derives
-incomplete at load, and confirmatory sweep refuses incomplete plans.
-Completeness is validator output computed from the plan contents; the
-plan file itself never stores a `complete` flag.
-Use Python. You need two values first:
+The plan is locked in the git repo at `plan.json` and is the source of
+input for every confirmatory session: clone/pull, then
+`--plan /content/expert-winner/plan.json`. Never regenerate it per
+session and never edit it by hand. It contains the full frozen design:
+arms M0/M1/M2/M3/M4/M6, 4 capacities, seeds 17/23/42/101/202, 120
+cells, token_budget 13107200, seed_provenance power-calculated
+(5-seed sign-test floor, seed_selections.md), and data_manifest_sha256
+= sha256 of `manifests/builds/74c9c8435cec0a1f/build_identity.json`
+from HF `hellxhell/fineweb-500m-subset` pinned revision
+`3c3a679d0fc5f5668cdcc840a21bba1dbdb6b4ed`.
 
-- `token_budget`: 13107200 (13.1M tokens/run, frozen design).
-- `data_manifest_sha256`: sha256 of the dataset manifest/identity file
-  from the HF download. Compute it, do not invent it:
-
-```bash
-sha256sum /content/expert-winner-data/manifests/* 2>/dev/null || \
-  find /content/expert-winner-data -name "*manifest*" -exec sha256sum {} \;
-```
-
-Use the manifest that identifies the exact data build. Record which file
-you hashed in your session notes. Then:
-
-```python
-import json
-from pathlib import Path
-from moe_bench.bench.protocol import default_protocol, write_plan
-
-gate = {arm: json.loads(Path(f"gate_{arm.lower()}.json").read_text())
-        for arm in ("M1", "M4", "M6")}
-
-protocol = default_protocol(
-    arm_ids=("M0", "M1", "M2", "M3", "M4", "M6"),
-    gated_arms=("M1", "M4", "M6"),
-    gate_evidence=gate,
-    token_budget=13107200,
-    data_manifest_sha256="<64 lowercase hex from sha256sum above>",
-    seed_provenance="power-calculated",
-)
-plan = write_plan(protocol, Path("/content/plan.json"))
-print(plan["cell_count"], protocol.complete)
-assert plan["cell_count"] == 120 and protocol.complete is True
-assert "complete" not in plan  # derived at load, never stored in the file
-```
-
-Expect `120 True`. If the assert fails, stop: something in the freeze
-does not match. Do not edit the plan file to force it.
-
-Keep `plan.json` identical for all 30 units. Keep the same file for all 30 sessions; regenerate only from
-identical gate evidence and verify cell_ids match. A different plan
-file = different cell_ids = resume and analysis break.
+Gated arms carry pending evidence in the locked design, so derived
+completeness is False and gated/stress confirmatory cells refuse to
+launch until Wave 0 gate evidence passes and is recorded. Recording
+passed evidence is a deliberate, reviewed plan update (protocol hash
+and cell_ids change), never a silent edit. The Wave 0 dev plan
+(seed 999, `/content/dev-plan.json`) stays separate: it is only for
+gate smokes.
 
 ### 6.6 Timing-only mini-runs (scheduling only, never evidence)
 
@@ -757,7 +732,7 @@ Row count 1200 per cell (Section 9) proves no eval pollution.
 - [ ] D4 decision made and written down.
 - [ ] Real s/step on bench path measured; session budget updated honestly.
 - [ ] gate_m1.json, gate_m4.json, gate_m6.json written with real refs.
-- [ ] Confirmatory plan written, `120 True` (Section 6.5).
+- [ ] Locked repo `plan.json` pulled, 120 cells (Section 6.5).
 
 Only then Wave 1.
 
@@ -797,13 +772,13 @@ Session setup = Section 5, complete. Then:
 ```bash
 cd /content/expert-winner
 # confirmatory plan generated from GitHub code (Section 6.5)
-moe-bench bench preflight --plan /content/plan.json \
+moe-bench bench preflight --plan /content/expert-winner/plan.json \
   --megatron-root /content/Megatron-LM --nproc 1 \
   --export-prefix "$TRAIN" --export-prefix "$VALID" \
   --require-complete-plan
 
 # dry-run
-moe-bench bench sweep --plan /content/plan.json \
+moe-bench bench sweep --plan /content/expert-winner/plan.json \
   --out-root /content/runs/wave1-M2-seed17 \
   --megatron-root /content/Megatron-LM --nproc-per-node 1 \
   --data-train "$TRAIN" --data-valid "$VALID" \
@@ -813,7 +788,7 @@ moe-bench bench sweep --plan /content/plan.json \
 tail -1 /content/dryrun-wave1-M2-seed17.json   # dry-run: 4 cells
 
 # real run (no --allow-incomplete, no --data-test, ever, confirmatory)
-moe-bench bench sweep --plan /content/plan.json \
+moe-bench bench sweep --plan /content/expert-winner/plan.json \
   --out-root /content/runs/wave1-M2-seed17 \
   --megatron-root /content/Megatron-LM --nproc-per-node 1 \
   --data-train "$TRAIN" --data-valid "$VALID" \
@@ -951,7 +926,7 @@ before downloading.
 ## 11. Analysis (after all 120, or per-wave technical checks)
 
 ```bash
-moe-bench bench analyze --plan /content/plan.json \
+moe-bench bench analyze --plan /content/expert-winner/plan.json \
   --run-root /content/runs-all \
   --out-dir /content/analysis-final
 cat /content/analysis-final/report.md
@@ -1005,7 +980,7 @@ Hou & Yurtsever must be cited; feedback-control framing is theirs.
 | `helpers_cpp` import error | Wrong Python ABI / not built | Rebuild Section 5 Cell 5; suffix must match `python3 --version` |
 | HF repo-not-found | Missing `repo_type="dataset"` | Add it (Section 5 Cell 6) |
 | EOS / tokenizer crash | tokenizer_config missing eos_token | Section 5 Cell 7, every session |
-| Plan INCOMPLETE, sweep refuses | CLI plan (seed_provenance) or missing token budget / data sha / gates | Section 6.5 Python plan; assert `120 True` |
+| Plan INCOMPLETE, sweep refuses | Gate evidence still pending (derived completeness False) | Wave 0 gates, record passed evidence (Section 6.5) |
 | `plan already exists` | Plans immutable | New filename; never edit a plan |
 | Selection error / expect-cells mismatch | Wrong arm/capacity/seed names | Capacity names are `disabled,slack_125,nominal_100,stress_075`; check plan cells |
 | Test prefix rejected | `--data-test` on confirmatory | Remove it. Test split untouched, always |

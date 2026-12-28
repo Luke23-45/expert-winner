@@ -99,8 +99,12 @@ def test_required_arms_enforced():
 
 
 def test_gated_arm_requires_its_gate():
-    with pytest.raises(BenchError, match="method-admission gate"):
-        default_protocol(seeds=(1,), arm_ids=("M0", "M2", "M3", "M4"))
+    # Locked design: gated arm sits in confirmatory plan with pending
+    # evidence; derived completeness stays False (launch refusal is
+    # covered in test_locked_plan.py).
+    pending = default_protocol(seeds=(1,), arm_ids=("M0", "M2", "M3", "M4"))
+    assert pending.arm_params["M4"]["gate_evidence"]["status"] == "pending"
+    assert pending.complete is False
     # Recording the gate on pending evidence is a fake pass: refused.
     with pytest.raises(BenchError, match="still pending"):
         default_protocol(
