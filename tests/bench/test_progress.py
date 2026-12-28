@@ -409,7 +409,7 @@ def _patch_preflight(monkeypatch):
     )
 
 
-def test_sweep_progress_headers_success_and_resume_skipped(tmp_path, monkeypatch):
+def test_sweep_progress_headers_success_and_completed_fork(tmp_path, monkeypatch):
     from moe_bench.bench import sweep as sweep_module
     from moe_bench.bench.sweep import run_sweep
 
@@ -460,7 +460,8 @@ def test_sweep_progress_headers_success_and_resume_skipped(tmp_path, monkeypatch
     assert out.count("SUCCEEDED duration=") == 4
     assert "validation_nll=7.75" in out
 
-    # Resume: every cell skipped, launch never called, lines visible.
+    # Completed rerun forks v2 with a loud warning and reruns; the
+    # completed v1 folder is preserved untouched.
     calls.clear()
     stream2 = io.StringIO()
     result2 = run_sweep(
@@ -473,11 +474,12 @@ def test_sweep_progress_headers_success_and_resume_skipped(tmp_path, monkeypatch
         timeout_s=21600,
         progress_stream=stream2,
     )
-    assert calls == []
-    assert [r["status"] for r in result2["results"]] == [
-        "SKIPPED_SUCCEEDED"
-    ] * 4
-    assert stream2.getvalue().count("SKIPPED_SUCCEEDED") == 4
+    assert len(calls) == 4
+    assert [r["status"] for r in result2["results"]] == [STATE_SUCCEEDED] * 4
+    assert result2["version"] == 2 and result2["forked"] is True
+    assert result2["out_root"].endswith("runs-v2")
+    assert "already complete" in stream2.getvalue()
+    assert f"OUT_ROOT={tmp_path / 'runs-v2'}" in stream2.getvalue()
 
 
 def test_sweep_failure_prints_immediate_tail_and_stops(tmp_path, monkeypatch):

@@ -817,6 +817,15 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
                         f"[{gate_result['status'].upper()}] {gate_result['name']}: "
                         f"{gate_result['detail']}"
                     )
+            print(f"OUT_ROOT={result['out_root']}")
+            for warning in result.get("warnings", []):
+                print(warning)
+            if result.get("forked"):
+                print(
+                    f"forked v{result['parent_version']} -> "
+                    f"v{result['version']} reason={result['fork_reason']} "
+                    f"changed_fields={result['changed_fields']}"
+                )
             for item in result["results"]:
                 suffix = f" ({item['failure']})" if item.get("failure") else ""
                 print(f"{item['cell_id']}: {item['status']} at {item['run_dir']}{suffix}")
@@ -826,6 +835,7 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
             )
             incomplete = len(result["results"]) != result["expected_cells"]
             print(f"sweep registry: {result['registry']}")
+            print(f"OUT_ROOT={result['out_root']}")
             return 1 if failed or incomplete else 0
         if args.bench_command == "build-command":
             plan = load_plan(args.plan)
