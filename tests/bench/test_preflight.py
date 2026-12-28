@@ -121,9 +121,9 @@ def _plan_dict(**kwargs):
     from moe_bench.bench.protocol import default_protocol
 
     protocol = default_protocol(**kwargs)
+    # Mirrors a plan file: no stored completeness claim.
     return {
         "protocol": protocol.to_dict(),
-        "complete": protocol.complete,
         "plan_kind": protocol.plan_kind,
     }
 
@@ -137,7 +137,7 @@ def test_plan_readiness_gates():
         data_manifest_sha256="a" * 64,
         seed_provenance="power-calculated",
     )
-    assert complete["complete"] is True
+    assert "complete" not in complete
     assert check_plan_ready(complete, require_complete=True).status == PASS
     dev = _plan_dict(plan_kind="dev")
     dev_result = check_plan_ready(dev, require_complete=False)

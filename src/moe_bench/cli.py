@@ -694,7 +694,7 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
         print(
             f"plan written: {plan['cell_count']} cells "
             f"({plan['plan_kind']} plan, "
-            f"{'complete' if plan['complete'] else 'INCOMPLETE — frozen values missing'})"
+            f"{'complete' if protocol.complete else 'INCOMPLETE — frozen values missing'})"
         )
         source = plan.get("protocol_source")
         if source is not None:

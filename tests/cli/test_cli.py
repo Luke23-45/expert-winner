@@ -325,7 +325,7 @@ def test_bench_plan_seed_defaults_and_dev_marking(tmp_path):
     dev = json_module.loads(dev_path.read_text(encoding="utf-8"))
     assert dev["plan_kind"] == "dev"
     assert dev["protocol"]["seeds"] == [999]
-    assert dev["complete"] is False
+    assert "complete" not in dev  # derived at load, never stored
 
     # Seed 999 in a confirmatory plan is refused.
     bad_path = tmp_path / "bad-plan.json"

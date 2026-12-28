@@ -12,7 +12,7 @@ guide says so plainly where they appear:
 
 1. **No GPU run of the new bench path has happened yet.** Wave 0 (Section 7)
    is the first real test. Expect to find wiring problems there. That is its job.
-2. **A `complete=true` plan cannot be made from the CLI alone** (missing
+2. **A complete plan cannot be made from the CLI alone** (missing
    `--seed-provenance` flag). Section 6 gives the exact Python workaround.
 3. **SDPA (wired into the bench patch verifier; pending Wave 0 GPU run):**
    The bench launcher sets `MOE_SDPA=1`, and the bench adapter now
@@ -141,7 +141,7 @@ exploratory. No unadjusted best-of-6 leaderboard.
   session (it is fast, ~1.9 GB for megatron/ + tokenizer/ only). Local SSD
   only, never Drive FUSE.
 - Results: private HF repo (test fixtures use
-  `hellxhell/expert-winner-results`), one folder per unit, hash manifest,
+  manual download by Krishna), one folder per unit, hash manifest,
   **never overwrite a completed unit**. Colab wipes the machine; export
   after every unit, before the session ends.
 
@@ -286,7 +286,7 @@ Help for every bench subcommand (all verified working):
 | `moe-bench bench analyze` | Paired-seed analysis over finished runs |
 
 **No CLI exists for:** wave listing/order, hard-abort check, export
-manifest, HF upload, gate-evidence file creation, complete-plan creation
+manifest, gate-evidence file creation, complete-plan creation
 (seed_provenance). Sections 6–10 give exact Python for each. Do not go
 looking for flags that are not there.
 
@@ -461,13 +461,12 @@ p.write_text(json.dumps(cfg, indent=2))
 print(json.loads(p.read_text())["eos_token"])  # expect <|endoftext|> (id 50256)
 ```
 
-### Cell 8 — Restore previous results (sessions after the first)
+### Cell 8 — Run root per unit
 
-Download your results repo so sweep resume can skip finished cells, or
-start each unit in its own run root and rely on HF as the record.
-Simplest reliable pattern: **one run root per unit**, named by unit id,
-exported to HF after the unit (Section 10). Resume within a session
-works; across sessions, the HF copy is the truth.
+One run root per unit, named by unit id. Krishna checks and
+downloads the zip manually after the unit (Section 10). Resume
+within a session works; across sessions, his downloaded copy
+is the truth.
 
 
 ---
@@ -550,8 +549,10 @@ and it poisons the whole sweep.
 
 ### 6.5 Confirmatory plan (complete, 120 cells) — Python workaround
 
-The CLI has no `--seed-provenance` flag, so a CLI plan is always
-`complete=false`, and confirmatory sweep refuses incomplete plans.
+The CLI has no `--seed-provenance` flag, so a CLI plan always derives
+incomplete at load, and confirmatory sweep refuses incomplete plans.
+Completeness is validator output computed from the plan contents; the
+plan file itself never stores a `complete` flag.
 Use Python. You need two values first:
 
 - `token_budget`: 13107200 (13.1M tokens/run, frozen design).
@@ -582,16 +583,17 @@ protocol = default_protocol(
     data_manifest_sha256="<64 lowercase hex from sha256sum above>",
     seed_provenance="power-calculated",
 )
-plan = write_plan(protocol, Path("/content/plans/confirmatory-plan.json"))
-print(plan["cell_count"], plan["complete"])
-assert plan["cell_count"] == 120 and plan["complete"] is True
+plan = write_plan(protocol, Path("/content/plan.json"))
+print(plan["cell_count"], protocol.complete)
+assert plan["cell_count"] == 120 and protocol.complete is True
+assert "complete" not in plan  # derived at load, never stored in the file
 ```
 
 Expect `120 True`. If the assert fails, stop: something in the freeze
 does not match. Do not edit the plan file to force it.
 
-Keep `confirmatory-plan.json` identical for all 30 units. Upload it to
-the results repo once; download it fresh each session. A different plan
+Keep `plan.json` identical for all 30 units. Keep the same file for all 30 sessions; regenerate only from
+identical gate evidence and verify cell_ids match. A different plan
 file = different cell_ids = resume and analysis break.
 
 ### 6.6 Timing-only mini-runs (scheduling only, never evidence)
@@ -794,14 +796,14 @@ Session setup = Section 5, complete. Then:
 
 ```bash
 cd /content/expert-winner
-# confirmatory plan downloaded from results repo to /content/plans/
-moe-bench bench preflight --plan /content/plans/confirmatory-plan.json \
+# confirmatory plan generated from GitHub code (Section 6.5)
+moe-bench bench preflight --plan /content/plan.json \
   --megatron-root /content/Megatron-LM --nproc 1 \
   --export-prefix "$TRAIN" --export-prefix "$VALID" \
   --require-complete-plan
 
 # dry-run
-moe-bench bench sweep --plan /content/plans/confirmatory-plan.json \
+moe-bench bench sweep --plan /content/plan.json \
   --out-root /content/runs/wave1-M2-seed17 \
   --megatron-root /content/Megatron-LM --nproc-per-node 1 \
   --data-train "$TRAIN" --data-valid "$VALID" \
@@ -811,7 +813,7 @@ moe-bench bench sweep --plan /content/plans/confirmatory-plan.json \
 tail -1 /content/dryrun-wave1-M2-seed17.json   # dry-run: 4 cells
 
 # real run (no --allow-incomplete, no --data-test, ever, confirmatory)
-moe-bench bench sweep --plan /content/plans/confirmatory-plan.json \
+moe-bench bench sweep --plan /content/plan.json \
   --out-root /content/runs/wave1-M2-seed17 \
   --megatron-root /content/Megatron-LM --nproc-per-node 1 \
   --data-train "$TRAIN" --data-valid "$VALID" \
@@ -926,60 +928,30 @@ Zero divergence + saturation = the mechanism is not engaging; stop.
 
 ---
 
-## 10. Export to Hugging Face (after every unit)
+## 10. Manual download (after every unit)
 
-No CLI. Python manifest + manual upload. Never overwrite a completed unit.
-
-```python
-from pathlib import Path
-from moe_bench.bench.export_manifest import (
-    build_export_manifest, write_export_manifest,
-    verify_export_manifest, plan_hf_upload)
-
-unit_dir = Path("/content/runs/wave1-M2-seed17")
-manifest = build_export_manifest(
-    "wave1-M2-seed17", unit_dir, repo_id="hellxhell/expert-winner-results")
-write_export_manifest(unit_dir, manifest)      # refuses overwrite
-print(verify_export_manifest(unit_dir, manifest))
-upload = plan_hf_upload(manifest)              # describes only
-print(upload["never_overwrite"], len(upload["uploads"]))
-```
-
-Then upload manually with the HF API (token from Colab secret, as in
-Section 5 Cell 6). Upload every file in `upload["uploads"]` to its
-`path_in_repo` (`units/<unit_id>/...`), plus `export_manifest.json`.
-Before uploading, check the destination does not already exist in the
-repo; if it does, STOP — that unit was already exported; investigate,
-do not overwrite.
+No results repo. Krishna checks and downloads manually.
+Zip the unit and download before disconnect, every time.
 
 ```python
-from huggingface_hub import HfApi
-api = HfApi()  # uses HF_TOKEN env
-# check first: list repo files, confirm units/wave1-M2-seed17/ absent
-api.upload_folder(
-    folder_path=str(unit_dir),
-    path_in_repo="units/wave1-M2-seed17",
-    repo_id="hellxhell/expert-winner-results",
-    repo_type="dataset",
-)
+import shutil
+from google.colab import files
+zip_path = shutil.make_archive("/content/wave1-M2-seed17", "zip",
+                               "/content/runs", "wave1-M2-seed17")
+print(zip_path)
+files.download(zip_path)
 ```
 
-Create the private results repo once, before Wave 1, and upload
-`confirmatory-plan.json` + gate evidence files to it. Each session:
-download plan fresh; after the unit: manifest, verify, upload, then
-disconnect. Results out before session end, every time. No exceptions.
-
-Per unit size is small (logs + telemetry + configs, no checkpoints —
-the builder emits no save/load flags). If a run dir is gigabytes,
-something wrote checkpoints by Megatron default; investigate before
-uploading.
+Per unit size is small (logs + telemetry + configs, no checkpoints).
+If a run dir is gigabytes, something wrote checkpoints; investigate
+before downloading.
 
 ---
 
 ## 11. Analysis (after all 120, or per-wave technical checks)
 
 ```bash
-moe-bench bench analyze --plan /content/plans/confirmatory-plan.json \
+moe-bench bench analyze --plan /content/plan.json \
   --run-root /content/runs-all \
   --out-dir /content/analysis-final
 cat /content/analysis-final/report.md
@@ -1069,7 +1041,7 @@ Hou & Yurtsever must be cited; feedback-control framing is theirs.
 [ ] Telemetry 1200 rows x4; pairing + adapter_runtime present
 [ ] Skipped iters 0; validation loss at 50 and 100
 [ ] Hard-abort check passed (Wave 1 M2+M3: identity + divergence checked)
-[ ] Export manifest built + verified; uploaded to HF; no overwrite
+[ ] Hash list checked; unit zip downloaded manually
 [ ] Session notes updated; runtime disconnected
 ```
 
@@ -1087,5 +1059,5 @@ sweep, build-command, launch-megatron, analyze;
 `--allow-incomplete`, then exit 0, 4 cells, full frozen argv emitted).
 
 Not verified here (needs GPU / your session): any real training cell,
-Wave 0 gates, HF upload, complete-plan Python against real gate
+Wave 0 gates, manual download, complete-plan Python against real gate
 evidence. Those are exactly what Wave 0 exists to prove.

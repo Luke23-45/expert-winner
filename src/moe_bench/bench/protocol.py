@@ -1721,7 +1721,13 @@ PLAN_FILENAME = "plan.json"
 
 
 def write_plan(protocol: ExperimentProtocol, out_path) -> dict:
-    """Write the reviewable plan; refuses to overwrite an existing plan."""
+    """Write the reviewable plan; refuses to overwrite an existing plan.
+
+    The plan file is input design (source of truth) only. Completeness
+    is validator output, derived from the protocol at load time; it is
+    never stored in the file, so a plan can never assert its own
+    completeness.
+    """
     if not isinstance(protocol, ExperimentProtocol):
         raise BenchError(
             f"write_plan requires an ExperimentProtocol; got {protocol!r}."
@@ -1742,7 +1748,6 @@ def write_plan(protocol: ExperimentProtocol, out_path) -> dict:
             if protocol.source_manifest_sha256 is not None
             else None
         ),
-        "complete": protocol.complete,
         "cells": [cell.to_dict() for cell in cells],
         "cell_count": len(cells),
         "moe_bench_version": __version__,
@@ -1754,7 +1759,7 @@ def write_plan(protocol: ExperimentProtocol, out_path) -> dict:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     jsonlio.write_json_atomic(out_path, plan)
     logger.info(
-        "plan written: %d cells (%s)", len(cells), "complete" if plan["complete"] else "incomplete"
+        "plan written: %d cells (%s)", len(cells), "complete" if protocol.complete else "incomplete"
     )
     return plan
 
@@ -1823,10 +1828,20 @@ def load_plan(path) -> dict:
         )
     if plan["cell_count"] != len(stored_cells):
         raise BenchError("plan cell_count disagrees with the cells list.")
+    # Legacy plan files stored a "complete" claim. It is never trusted:
+    # cross-check it against the derived value and reject any mismatch
+    # (a forged complete=true must not load). New plan files omit the
+    # key entirely; completeness is validator output, not plan input.
+    if "complete" in plan and plan["complete"] is not protocol.complete:
+        raise BenchError(
+            f"plan claims complete={plan['complete']!r} but the protocol "
+            f"derives complete={protocol.complete}; completeness cannot "
+            "be asserted in the plan file."
+        )
     plan = dict(plan)
     plan["protocol"] = protocol.to_dict()
     plan["plan_kind"] = protocol.plan_kind
-    # Completeness is re-derived after migration: a legacy plan that
-    # migrates to dev is never complete, whatever it claimed.
+    # In-memory only, for existing consumers (analysis/preflight):
+    # the derived validator verdict, never a stored claim.
     plan["complete"] = protocol.complete
     return plan

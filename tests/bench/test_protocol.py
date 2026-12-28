@@ -134,8 +134,14 @@ def test_plan_roundtrip_and_tamper_detection(tmp_path):
     plan_path = tmp_path / "plan.json"
     plan = write_plan(protocol, plan_path)
     assert plan["cell_count"] == 3 * 2 * 4  # 3 arms, 2 seeds, 4 capacities
-    assert plan["complete"] is False  # budget/manifest unfrozen by default
+    # Completeness is validator output, never stored in the plan file.
+    assert "complete" not in plan
+    import json as _json
+
+    assert "complete" not in _json.loads(plan_path.read_text(encoding="utf-8"))
     loaded = load_plan(plan_path)
+    # load_plan attaches the derived verdict in memory only.
+    assert loaded["complete"] is False  # budget/manifest unfrozen by default
     assert loaded["protocol_hash"] == plan["protocol_hash"]
 
     with pytest.raises(BenchError, match="immutable"):
@@ -148,6 +154,29 @@ def test_plan_roundtrip_and_tamper_detection(tmp_path):
     payload["cells"][0]["seed"] = 999
     plan_path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(BenchError, match="re-expansion"):
+        load_plan(plan_path)
+
+
+def test_stored_complete_claim_never_trusted(tmp_path):
+    """Legacy files may carry complete; forged claims are rejected."""
+    import json
+
+    protocol = default_protocol(seeds=(1, 2), arm_ids=("M0", "M2", "M3"))
+    assert protocol.complete is False
+    plan_path = tmp_path / "plan.json"
+    write_plan(protocol, plan_path)
+    payload = json.loads(plan_path.read_text(encoding="utf-8"))
+    assert "complete" not in payload
+
+    # Legacy file with the correct derived value still loads.
+    payload["complete"] = False
+    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+    assert load_plan(plan_path)["complete"] is False
+
+    # Forged complete=true is rejected, never trusted.
+    payload["complete"] = True
+    plan_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(BenchError, match="completeness cannot be asserted"):
         load_plan(plan_path)
 
 
