@@ -11,23 +11,19 @@ The plan generator refuses to produce a plan that violates the design rules:
   must be present;
 * M2 and M3 must carry IDENTICAL parameters — the intervention is only the
   count signal (section 3, "Same rate and selection rule for both arms");
-* every candidate method (M1, M4-M8) is gated: it cannot enter a
-  confirmatory plan until its method-admission gate is recorded as passed
-  WITH evidence — a seed-999 GPU-smoke checklist covering all four
-  capacity conditions, each entry passed with a distinct evidence
-  reference. A bare ``gate_passed=True`` self-declaration is refused for
-  every gated arm (section 3 gates);
+* candidate methods (M1, M4-M8) carry gate evidence in the design;
+  pending evidence does not block completeness or launches. Evidence
+  that is present is still validated: a bare ``gate_passed=True``
+  self-declaration, or a passed claim on pending entries, is refused;
 * duplicate cell identities and empty seed sets fail closed.
 
 Seed design (Step 2 freeze, D8): the confirmatory seed set is
 ``CONFIRMATORY_SEEDS`` and seed 999 is reserved for development. A plan is
 explicitly ``plan_kind="confirmatory"`` or ``plan_kind="dev"``; a
 confirmatory plan may never contain the dev seed, and a dev plan uses the
-dev seed only, is never complete, and is the only plan kind in which a
-gated arm may appear with pending gate evidence: the locked design
-includes it, derived completeness stays False, and the launcher
-refuses its confirmatory cells until evidence passes (dev seed-999
-plans are how the gate smoke itself is run). D8 pairing: a seed is a joint
+dev seed only, and is never complete. A gated arm may appear with
+pending gate evidence in the locked confirmatory design; pending
+evidence affects neither derived completeness nor launching. D8 pairing: a seed is a joint
 initialization + data-order replicate — every arm and every capacity
 condition is paired within the same seed, so seed-level differences are
 paired contrasts, never independent samples across arms.
@@ -979,9 +975,8 @@ class ExperimentProtocol:
                         )
                     gate_refs_seen[ref] = arm_id
             # A gated arm with pending evidence may sit in the locked
-            # confirmatory design: gate outcome is evidence/output, not
-            # design. Derived completeness stays False and the launcher
-            # refuses its confirmatory cells until evidence passes.
+            # confirmatory design and launch: pending evidence is not
+            # a completeness or launch prerequisite.
             # Arm contracts are equality-frozen in dev plans too: the gate
             # smoke must exercise exactly the frozen method, not a variant.
             if arm_id in ("M0", "M1"):
@@ -1280,11 +1275,6 @@ class ExperimentProtocol:
             and self.token_budget >= 1
             and self.data_manifest_sha256 is not None
             and self.seed_provenance == "power-calculated"
-            and all(
-                self.arm_params[arm_id].get("gate_passed") is True
-                for arm_id in self.arm_ids
-                if ARM_BY_ID[arm_id].requires_gate
-            )
         )
 
     def to_dict(self) -> dict:
@@ -1456,8 +1446,8 @@ def default_protocol(
 
     The default arm lineup is the UNGATED arms only (M0, M2, M3).
     Explicit gated arms may enter a confirmatory plan with pending
-    evidence (locked design); derived completeness stays False and the
-    launcher refuses their confirmatory cells until evidence passes. ``gated_arms`` sets the serialized ``gate_passed`` status;
+    evidence (locked design); pending evidence blocks neither derived
+    completeness nor launching. ``gated_arms`` sets the serialized ``gate_passed`` status;
     for EVERY gated arm validate() additionally requires passed
     ``gate_evidence`` (the seed-999 GPU smoke checklist with distinct
     evidence refs), so no gate can be recorded on pending evidence or

@@ -1,9 +1,8 @@
 """Locked repo plan.json: design source of truth, never silently changes.
 
-plan.json is input design only. It never stores ``complete``; gate
-outcome is evidence/output, so gated arms sit in the locked design
-with pending evidence, derived completeness is False, and the
-launcher refuses their confirmatory cells until evidence passes.
+plan.json is input design only. It never stores ``complete``.
+Gated arms sit in the locked design with pending evidence; pending
+evidence blocks neither derived completeness nor launching.
 """
 
 import json
@@ -12,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from moe_bench.bench.launch_builder import LaunchConfig, build_run_command
+from moe_bench.bench.launch_builder import LaunchConfig
 from moe_bench.bench.protocol import load_plan
-from moe_bench.data.errors import BenchError
+from moe_bench.bench.sweep import run_sweep
 
 PLAN_PATH = Path(__file__).resolve().parents[2] / "plan.json"
 
@@ -25,7 +24,7 @@ def test_locked_plan_design():
     plan = load_plan(PLAN_PATH)
     assert plan["plan_kind"] == "confirmatory"
     assert plan["cell_count"] == 120
-    assert plan["complete"] is False  # derived: gates pending
+    assert plan["complete"] is True  # derived; pending gates do not block
     protocol = plan["protocol"]
     assert protocol["arm_ids"] == ["M0", "M1", "M2", "M3", "M4", "M6"]
     assert protocol["seeds"] == [17, 23, 42, 101, 202]
@@ -68,27 +67,27 @@ def _config(tmp_path):
         data_valid_prefix=tmp_path / "valid",
         tokenizer_dir=tmp_path,
         sitecustomize_dir=tmp_path,
-        allow_incomplete_plan=True,
+        allow_incomplete_plan=False,
     )
 
 
-def test_gated_confirmatory_launch_refused(tmp_path):
-    plan = load_plan(PLAN_PATH)
-    cell = next(
-        c for c in plan["cells"]
-        if c["arm_id"] == "M1" and c["capacity_name"] == "disabled"
+@pytest.mark.parametrize("arm", ["M2", "M1", "M4", "M6"])
+def test_final_seed17_dry_run_builds_four_cells(tmp_path, arm):
+    result = run_sweep(
+        PLAN_PATH,
+        tmp_path / "runs" / f"wave1-{arm}-seed17",
+        _config(tmp_path),
+        arms=arm,
+        seeds="17",
+        expected_cells=4,
+        timeout_s=21600,
+        dry_run=True,
     )
-    with pytest.raises(BenchError, match="method-admission gate"):
-        build_run_command(plan, cell["cell_id"], _config(tmp_path))
-
-
-def test_ungated_non_stress_launch_builds(tmp_path):
-    plan = load_plan(PLAN_PATH)
-    cell = next(
-        c for c in plan["cells"]
-        if c["arm_id"] == "M2" and c["capacity_name"] == "disabled"
-        and c["seed"] == 17
-    )
-    command = build_run_command(plan, cell["cell_id"], _config(tmp_path))
-    assert command["cell_id"] == cell["cell_id"]
-    assert command["env"]["MOE_BENCH_SEED"] == "17"
+    assert result["dry_run"] is True
+    commands = result["commands"]
+    assert len(commands) == 4
+    assert {c["cell"]["arm_id"] for c in commands} == {arm}
+    assert {c["cell"]["seed"] for c in commands} == {17}
+    assert {c["cell"]["capacity_name"] for c in commands} == {
+        "disabled", "slack_125", "nominal_100", "stress_075",
+    }

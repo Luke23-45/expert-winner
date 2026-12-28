@@ -100,8 +100,9 @@ def test_required_arms_enforced():
 
 def test_gated_arm_requires_its_gate():
     # Locked design: gated arm sits in confirmatory plan with pending
-    # evidence; derived completeness stays False (launch refusal is
-    # covered in test_locked_plan.py).
+    # evidence. This subset plan (seed 1) is incomplete on seeds alone;
+    # pending evidence itself blocks neither completeness nor launch
+    # (locked-plan dry-runs in test_locked_plan.py).
     pending = default_protocol(seeds=(1,), arm_ids=("M0", "M2", "M3", "M4"))
     assert pending.arm_params["M4"]["gate_evidence"]["status"] == "pending"
     assert pending.complete is False

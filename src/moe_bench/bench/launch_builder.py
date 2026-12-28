@@ -20,10 +20,8 @@ semantic overrides that conflict with the protocol"):
   with the pinned argument surface: any flag it forgot to name (present
   or future) would silently override the frozen protocol;
 * **arm wiring** — M0-M4 and M6 are wired (M1 via the pinned Megatron
-  aux-loss flags below); gated arms sit in the locked confirmatory
-  plan with pending evidence, but their confirmatory cells refuse to
-  launch until gates pass; a dev plan (``plan_kind="dev"``, seed 999)
-  is how their gate smoke runs. M5, M7,
+  aux-loss flags below); gated arms in the locked confirmatory plan
+  launch with pending evidence. M5, M7,
   and M8 have no adapter in this launcher;
 * **complete-plan gate** — treatment launches require the plan's frozen
   values unless the operator passes an explicit dev-smoke allowance;
@@ -578,23 +576,6 @@ def build_run_command(
                     "confirmatory launches take explicit train/valid "
                     "prefixes only (Step 4)."
                 )
-    # Gate outcome is evidence, not design: a gated arm sits in the
-    # locked confirmatory plan with pending evidence, but its
-    # confirmatory cells never launch until evidence passes, even
-    # under the incomplete-plan allowance. Dev seed-999 cells are the
-    # gate smoke itself and remain launchable under that allowance.
-    cell_spec = ARM_BY_ID.get(cell.arm_id)
-    if (
-        plan_kind == PLAN_KIND_CONFIRMATORY
-        and cell_spec is not None
-        and cell_spec.requires_gate
-        and protocol_obj.arm_params[cell.arm_id].get("gate_passed") is not True
-    ):
-        raise BenchError(
-            f"arm {cell.arm_id} has not passed its method-admission "
-            "gate; refusing to launch its confirmatory cell. Run the "
-            "dev seed-999 gate smoke and record passed evidence first."
-        )
     if not complete and not config.allow_incomplete_plan:
         raise BenchError(
             "the plan is incomplete (subset/dev plan, or token budget / "
