@@ -424,6 +424,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true",
         help="print the full selected command manifest without creating run outputs",
     )
+    bench_sweep.add_argument(
+        "--no-progress", action="store_true",
+        help=(
+            "disable live progress (step/loss/ETA lines, heartbeats, "
+            "failure tails); logs and results are unchanged"
+        ),
+    )
 
     bench_timing = bench_sub.add_parser(
         "timing",
@@ -797,16 +804,19 @@ def _dispatch_bench(args: argparse.Namespace) -> int:
                 timeout_s=args.timeout_s,
                 continue_on_error=args.continue_on_error,
                 dry_run=args.dry_run,
+                progress=not args.no_progress,
             )
             if result["dry_run"]:
                 print(json_module.dumps(result["manifest"], indent=2, sort_keys=True))
                 print(f"dry-run: {len(result['commands'])} cells; no run outputs created")
                 return 0
-            for gate_result in result["preflight"]:
-                print(
-                    f"[{gate_result['status'].upper()}] {gate_result['name']}: "
-                    f"{gate_result['detail']}"
-                )
+            if not result.get("progress"):
+                # With progress on, preflight was already printed live.
+                for gate_result in result["preflight"]:
+                    print(
+                        f"[{gate_result['status'].upper()}] {gate_result['name']}: "
+                        f"{gate_result['detail']}"
+                    )
             for item in result["results"]:
                 suffix = f" ({item['failure']})" if item.get("failure") else ""
                 print(f"{item['cell_id']}: {item['status']} at {item['run_dir']}{suffix}")

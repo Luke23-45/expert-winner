@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 from typing import Mapping, Sequence
 
+from moe_bench.bench.progress import LogTailer, ProgressReporter
 from moe_bench.data import jsonlio
 from moe_bench.data.errors import BenchError
 from moe_bench.data.manifest import utc_now_iso
@@ -115,12 +116,62 @@ def load_run_state(run_dir: Path) -> Mapping:
     return jsonlio.read_json(path)
 
 
+class _LaunchTimeout(Exception):
+    """Internal: the cell exceeded its timeout; caller terminates it."""
+
+
+def _wait_with_progress(
+    process: subprocess.Popen,
+    *,
+    timeout_s: float | None,
+    started_monotonic: float,
+    progress: ProgressReporter | None,
+    logs_dir: Path,
+) -> int:
+    """Wait for the cell, emitting heartbeats during log silence.
+
+    Semantics match a single ``process.wait(timeout=timeout_s)``:
+    returns the exit code, raises :class:`_LaunchTimeout` at the same
+    deadline, and lets KeyboardInterrupt propagate immediately.  The
+    poll interval only bounds heartbeat latency; it does not busy-wait
+    (``wait`` blocks in the kernel between polls).
+    """
+    deadline = (
+        None if timeout_s is None else started_monotonic + timeout_s
+    )
+    while True:
+        wait_s = 0.5
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if process.poll() is not None:
+                    return int(process.returncode)
+                raise _LaunchTimeout
+            wait_s = min(wait_s, remaining)
+        try:
+            return int(process.wait(timeout=wait_s))
+        except subprocess.TimeoutExpired:
+            if progress is not None:
+                log_bytes = 0
+                for name in (STDOUT_FILENAME, STDERR_FILENAME):
+                    try:
+                        log_bytes += (logs_dir / name).stat().st_size
+                    except OSError:
+                        pass
+                progress.maybe_heartbeat(
+                    elapsed_s=time.monotonic() - started_monotonic,
+                    log_bytes=log_bytes,
+                    pid=process.pid,
+                )
+
+
 def launch(
     argv: Sequence[str],
     run_dir: Path,
     *,
     env_extra: Mapping[str, str] | None = None,
     timeout_s: float | None = None,
+    progress: ProgressReporter | None = None,
 ) -> Mapping:
     """Run one cell's command and record its lifecycle in the run directory.
 
@@ -129,6 +180,10 @@ def launch(
     streams go to ``logs/stdout.log`` and ``logs/stderr.log`` inside the run
     directory. The terminal state is recorded on every exit path; exceptions
     during spawn or wait are failures, not crashes of the protocol.
+
+    ``progress`` is display-only: a tailer reads ``stdout.log`` while the
+    subprocess writes it directly, so log bytes are identical with or
+    without progress, and a display failure can never fail the run.
     """
     argv_list = list(argv)
     if not argv_list or not all(isinstance(item, str) and item for item in argv_list):
@@ -151,6 +206,11 @@ def launch(
 
     env = dict(os.environ)
     env.update(env_extra or {})
+    # Iteration lines are flush=True in Megatron, but other worker prints
+    # block-buffer into the log file without this; live progress and
+    # post-mortem tails both need prompt bytes.  Display-only: it does
+    # not change computation, argv, or recorded protocol.
+    env["PYTHONUNBUFFERED"] = "1"
 
     started_monotonic = time.monotonic()
     started_at = utc_now_iso()
@@ -184,9 +244,21 @@ def launch(
                     subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
                 ),
             )
+            tailer: LogTailer | None = None
+            if progress is not None:
+                tailer = LogTailer(
+                    logs_dir / STDOUT_FILENAME, progress.on_line
+                )
+                tailer.start()
             try:
-                exit_code = int(process.wait(timeout=timeout_s))
-            except subprocess.TimeoutExpired:
+                exit_code = _wait_with_progress(
+                    process,
+                    timeout_s=timeout_s,
+                    started_monotonic=started_monotonic,
+                    progress=progress,
+                    logs_dir=logs_dir,
+                )
+            except _LaunchTimeout:
                 failure = f"timeout after {timeout_s}s"
                 _terminate_process_tree(process)
                 exit_code = process.returncode
@@ -195,12 +267,21 @@ def launch(
                 interrupted = True
                 _terminate_process_tree(process)
                 exit_code = process.returncode
+            finally:
+                if tailer is not None:
+                    # Child is dead or terminated here; drain delivers
+                    # the final iteration/eval lines exactly once.
+                    tailer.stop_and_drain()
+                if progress is not None:
+                    progress.close()
     except subprocess.TimeoutExpired as exc:
         failure = f"timeout after {timeout_s}s"
         logger.warning("run at %s timed out: %s", run_dir, exc)
     except OSError as exc:
         failure = f"spawn failure: {exc}"
         logger.warning("run at %s failed to spawn: %s", run_dir, exc)
+        if progress is not None:
+            progress.close()
 
     duration_s = time.monotonic() - started_monotonic
     succeeded = failure is None and exit_code == 0

@@ -10,12 +10,14 @@ directory-name guesses, identify the run used by analysis.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
 import subprocess
 import sys
+import time
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, TextIO
 
 from moe_bench import __version__
 from moe_bench.bench.launch_builder import (
@@ -30,6 +32,11 @@ from moe_bench.bench.launcher import (
     launch,
     load_run_state,
     prepare_run_dir,
+)
+from moe_bench.bench.progress import (
+    ProgressReporter,
+    format_duration,
+    tail_lines,
 )
 from moe_bench.bench.protocol import RunCell, load_plan
 from moe_bench.data import hashing, jsonlio
@@ -140,6 +147,9 @@ def _effective_env(
     if existing_pythonpath:
         parts.append(existing_pythonpath)
     env["PYTHONPATH"] = os.pathsep.join(parts)
+    # Recorded in invocation.json and forced by the launcher: worker
+    # output reaches the log file promptly for live progress/tails.
+    env["PYTHONUNBUFFERED"] = "1"
     return env
 
 
@@ -399,6 +409,47 @@ def build_sweep_manifest(
     return manifest, plan, commands
 
 
+def _emit(stream: TextIO | None, text: str) -> None:
+    """Permanent progress line; display failure never fails the sweep."""
+    if stream is None:
+        return
+    try:
+        stream.write(text + "\n")
+        stream.flush()
+    except Exception:
+        pass
+
+
+def _cell_label(index: int, total: int, cell: Mapping) -> str:
+    return (
+        f"[{index}/{total}] {cell['arm_id']} {cell['capacity_name']} "
+        f"seed{cell['seed']}"
+    )
+
+
+def _print_failure_tail(stream: TextIO | None, run_dir: Path) -> None:
+    """Immediate bounded log tail on failure: no silent dead cells."""
+    if stream is None:
+        return
+    for filename, count in (("stderr.log", 40), ("stdout.log", 20)):
+        lines = tail_lines(run_dir / "logs" / filename, count)
+        _emit(stream, f"--- last {len(lines)} lines of logs/{filename} ---")
+        for line in lines:
+            _emit(stream, line[:500])
+    _emit(stream, f"--- full logs in {run_dir / 'logs'} ---")
+
+
+def _validation_nll(run_dir: Path) -> float | None:
+    try:
+        summary = json.loads(
+            (run_dir / "summary.json").read_text(encoding="utf-8")
+        )
+        value = summary.get("validation_nll")
+        return float(value) if isinstance(value, (int, float)) else None
+    except Exception:
+        return None
+
+
 def run_sweep(
     plan_path: Path,
     out_root: Path,
@@ -411,8 +462,20 @@ def run_sweep(
     timeout_s: float | None = None,
     continue_on_error: bool = False,
     dry_run: bool = False,
+    progress: bool = True,
+    progress_stream: TextIO | None = None,
+    heartbeat_s: float = 120.0,
 ) -> dict:
-    """Preview or execute a sequential, resumable sweep of selected plan cells."""
+    """Preview or execute a sequential, resumable sweep of selected plan cells.
+
+    ``progress`` is display-only (live step/loss/ETA lines, heartbeats,
+    failure tails); it changes no selection, argv, state, or registry
+    semantics.  ``progress_stream``/``heartbeat_s`` exist for tests and
+    embedding; the CLI uses stderr and a two-minute heartbeat.
+    """
+    stream: TextIO | None = None
+    if progress and not dry_run:
+        stream = progress_stream if progress_stream is not None else sys.stderr
     manifest, plan, commands = build_sweep_manifest(
         plan_path,
         out_root,
@@ -450,6 +513,21 @@ def run_sweep(
         ],
         require_complete_plan=not config.allow_incomplete_plan,
     )
+    # Preflight verdicts are visible immediately, not after a 4-hour
+    # unit: a FAIL must be readable before the gate raises.
+    _emit(
+        stream,
+        f"sweep: {len(commands)} cell(s) "
+        f"arms={manifest['selection']['arms']} "
+        f"capacities={manifest['selection']['capacities']} "
+        f"seeds={manifest['selection']['seeds']} "
+        f"out_root={Path(out_root).resolve()}",
+    )
+    for result in preflight:
+        _emit(
+            stream,
+            f"[{result.status.upper()}] {result.name}: {result.detail}",
+        )
     gate(preflight, allow_skipped=config.allow_incomplete_plan)
     manifest["preflight"] = [
         {"name": result.name, "status": result.status, "detail": result.detail}
@@ -481,16 +559,23 @@ def run_sweep(
         plan_sha = manifest["plan_sha256"]
         registry = _read_registry(registry_path, plan_sha, plan["protocol_hash"])
         results = []
-        for item in commands:
+        total_cells = len(commands)
+        for index, item in enumerate(commands, start=1):
             _assert_runtime_unchanged(manifest, config)
             cell = item["cell"]
             cell_id = cell["cell_id"]
+            label = _cell_label(index, total_cells, cell)
             entry = registry["cells"].setdefault(cell_id, {"attempts": []})
             _reconcile_interrupted_attempts(
                 cell_id, entry, out_root, registry_path, registry
             )
             prior_success = _succeeded_attempt(entry)
             if prior_success is not None:
+                _emit(
+                    stream,
+                    f"{label} cell {cell_id} SKIPPED_SUCCEEDED "
+                    f"at {prior_success['run_dir']}",
+                )
                 results.append({"cell_id": cell_id, "status": "SKIPPED_SUCCEEDED", "run_dir": prior_success["run_dir"]})
                 continue
 
@@ -528,8 +613,34 @@ def run_sweep(
                     "created_at_utc": utc_now_iso(),
                 },
             )
+            _emit(
+                stream,
+                f"{label} cell {cell_id} attempt {attempt_number} "
+                f"log={run_dir / 'logs' / 'stdout.log'}",
+            )
+            reporter = (
+                ProgressReporter(
+                    label,
+                    total_steps=(
+                        plan.get("protocol", {}).get("train_iters")
+                        if isinstance(plan.get("protocol"), Mapping)
+                        else None
+                    ),
+                    stream=stream,
+                    heartbeat_s=heartbeat_s,
+                )
+                if stream is not None
+                else None
+            )
+            cell_started = time.monotonic()
             try:
-                state = launch(item["argv"], run_dir, env_extra=env, timeout_s=timeout_s)
+                state = launch(
+                    item["argv"],
+                    run_dir,
+                    env_extra=env,
+                    timeout_s=timeout_s,
+                    progress=reporter,
+                )
             except KeyboardInterrupt:
                 state = load_run_state(run_dir)
                 _write_artifact_manifest(run_dir)
@@ -542,6 +653,12 @@ def run_sweep(
                     }
                 )
                 _save_registry(registry_path, registry)
+                _emit(
+                    stream,
+                    f"{label} INTERRUPTED "
+                    f"elapsed={format_duration(time.monotonic() - cell_started)}",
+                )
+                _print_failure_tail(stream, run_dir)
                 raise
             failure = state.get("failure")
             if state["state"] == STATE_SUCCEEDED:
@@ -570,10 +687,28 @@ def run_sweep(
                     "exit_code": state.get("exit_code"),
                 }
             )
+            duration = format_duration(time.monotonic() - cell_started)
+            if state["state"] == STATE_SUCCEEDED:
+                nll = _validation_nll(run_dir)
+                nll_text = (
+                    f" validation_nll={nll:.4g}" if nll is not None else ""
+                )
+                _emit(
+                    stream,
+                    f"{label} SUCCEEDED duration={duration}{nll_text}",
+                )
+            else:
+                _emit(
+                    stream,
+                    f"{label} FAILED duration={duration} "
+                    f"exit={state.get('exit_code')} failure={failure}",
+                )
+                _print_failure_tail(stream, run_dir)
             if state["state"] != STATE_SUCCEEDED and not continue_on_error:
                 break
         return {
             "dry_run": False,
+            "progress": stream is not None,
             "expected_cells": len(commands),
             "results": results,
             "registry": str(registry_path),
